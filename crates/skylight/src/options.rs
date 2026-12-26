@@ -51,16 +51,34 @@ fn soften(pixels: &[u8], side: u32) -> Vec<u8> {
     let side = side as usize;
     let reach = (side / 7).max(1);
     let mut from = pixels.to_vec();
-    // Three passes across and three down look close to a true blur.
+    // Three passes across and three down look close to a true blur. Keep a
+    // sliding sum so large Spotify covers do not make matching colours stall.
     for pass in 0..6 {
         let mut to = vec![0; from.len()];
         for line in 0..side {
             let at = |i: usize| 4 * if pass % 2 == 0 { line * side + i } else { i * side + line };
+            let mut sums = [0usize; 4];
+            for i in 0..(reach + 1).min(side) {
+                for (part, sum) in sums.iter_mut().enumerate() {
+                    *sum += from[at(i) + part] as usize;
+                }
+            }
             for i in 0..side {
-                let span = i.saturating_sub(reach)..(i + reach + 1).min(side);
-                for part in 0..4 {
-                    let sum: usize = span.clone().map(|j| from[at(j) + part] as usize).sum();
-                    to[at(i) + part] = (sum / span.len()) as u8;
+                let left = i.saturating_sub(reach);
+                let right = (i + reach + 1).min(side);
+                let count = right - left;
+                for (part, sum) in sums.iter().enumerate() {
+                    to[at(i) + part] = (sum / count) as u8;
+                }
+                if i >= reach {
+                    for (part, sum) in sums.iter_mut().enumerate() {
+                        *sum -= from[at(i - reach) + part] as usize;
+                    }
+                }
+                if i + reach + 1 < side {
+                    for (part, sum) in sums.iter_mut().enumerate() {
+                        *sum += from[at(i + reach + 1) + part] as usize;
+                    }
                 }
             }
         }
@@ -348,6 +366,7 @@ impl App {
         match page {
             Page::Look => {
                 items.push(on(tr("Match song artwork"), c.match_art, Pick::MatchArt, tr("While a song is on, its cover colours the island")));
+                items.push(slide(tr("Album background blur"), " px", (0, 64), c.music_art_blur, Slide::MusicBlur));
                 items.push(Item::Themes {
                     active_preset: if c.active_custom.is_some() { None } else { t.preset() },
                     active_custom: c.active_custom.clone(),
@@ -1226,6 +1245,7 @@ impl App {
                 match what {
                     Slide::Cover => c.theme.cover = to,
                     Slide::Blur => c.theme.blur = to,
+                    Slide::MusicBlur => c.music_art_blur = to.min(64),
                     Slide::Vivid => c.theme.vivid = to,
                     Slide::Edge => c.theme.edge = to,
                     Slide::Shine => c.theme.shine = to,
@@ -1531,6 +1551,11 @@ impl App {
         if now.motion != before.motion {
             self.ui.motion = moves(&now);
         }
+        if now.music_art_blur != before.music_art_blur {
+            if let Some(music) = &mut self.views.music {
+                music.set_art_blur(&self.ui, now.music_art_blur)?;
+            }
+        }
         if now.notch != before.notch {
             self.windows.hang(now.notch)?;
         }
@@ -1542,7 +1567,7 @@ impl App {
             let menu_page = self.views.menu.as_ref().map_or(Page::Main, |m| m.page);
             self.fill_menu(menu_page, None)?;
             if let Some(settings) = &self.settings {
-                settings.frame.set_title(tr("Skylight settings"));
+                settings.frame.set_title(tr("Windows Island settings"));
             }
         }
         if words || now.font != before.font {
@@ -1554,6 +1579,11 @@ impl App {
         }
         if now.theme != before.theme || now.match_art != before.match_art || now.notch != before.notch || now.private != before.private {
             self.dress()?;
+        }
+        if now.match_art != before.match_art {
+            if let Some(music) = &self.views.music {
+                music.colors_changed(&self.ui)?;
+            }
         }
         if now.fullscreen != before.fullscreen {
             self.windows.show(!self.unseen());
@@ -1759,6 +1789,7 @@ impl App {
         set_cute(saved.ribbon);
         set_angel(saved.angel);
         set_accent(if worn.is_some() { theme.line } else { saved.line });
+        crate::theme::set_art_matched(worn.is_some());
         // This one is only read when something is drawn.
         set_busy(theme.tree || theme.back == Back::Picture);
         let glass = theme.back == Back::Glass;
@@ -2009,7 +2040,7 @@ fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2]
             };
             draft.line = from_hsv(shade.0, shade.1, shade.2);
         }
-        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black => {}
+        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::MusicBlur => {}
     }
 }
 
@@ -2065,6 +2096,36 @@ mod tests {
         for text in ["", "two words", "abcdefghijklmnopq"] {
             assert_eq!(short(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn cover_softening_matches_the_reference_and_scales_to_large_art() {
+        let reference = |pixels: &[u8], side: usize| {
+            let reach = (side / 7).max(1);
+            let mut from = pixels.to_vec();
+            for pass in 0..6 {
+                let mut to = vec![0; from.len()];
+                for line in 0..side {
+                    let at = |i: usize| 4 * if pass % 2 == 0 { line * side + i } else { i * side + line };
+                    for i in 0..side {
+                        let span = i.saturating_sub(reach)..(i + reach + 1).min(side);
+                        for part in 0..4 {
+                            let sum: usize = span.clone().map(|j| from[at(j) + part] as usize).sum();
+                            to[at(i) + part] = (sum / span.len()) as u8;
+                        }
+                    }
+                }
+                from = to;
+            }
+            from
+        };
+        for side in 1..=12usize {
+            let pixels = (0..side * side * 4).map(|i| (i * 37 % 256) as u8).collect::<Vec<_>>();
+            assert_eq!(soften(&pixels, side as u32), reference(&pixels, side));
+        }
+        let pixels = [17, 53, 101, 255].repeat(1024 * 1024);
+        let soft = soften(&pixels, 1024);
+        assert_eq!(soft, pixels);
     }
 
     #[test]

@@ -1,0 +1,250 @@
+﻿        let used = (self.hover || self.typing()) && matches!(self.state.view(), View::Expanded(k) if k != kind);
+        if if kind == Kind::Ai { used && !asks } else { used || asks } {
+            self.later.retain(|k| *k != kind);
+            self.later.push(kind);
+            return self.refresh();
+        }
+        if self.gone() && !self.config.alerts && !asks {
+            return self.end_alert();
+        }
+        // The question about AI tools comes back after what takes its place.
+        if kind != Kind::Connect && self.state.view() == View::Expanded(Kind::Connect) && !self.state.wanted() {
+            self.later.push(Kind::Connect);
+        }
+        self.mind.stir(Instant::now());
+        self.state.alert(kind);
+        self.start(Timer::Alert, match kind {
+            Kind::Status => self.views.status.as_ref().and_then(StatusView::stays).unwrap_or(BRIEF),
+            Kind::Update => {
+                self.mentioned();
+                OFFER
+            }
+            Kind::Connect => CONNECT,
+            Kind::Pet => visit::STAYS,
+            _ => ALERT,
+        });
+        self.shown = None;
+        self.refresh()
+    }
+
+    /// Two fingers or the wheel: up closes, sideways switches activity.
+    fn wheel(&mut self, delta: f32, sideways: bool) -> Result<()> {
+        let now = Instant::now();
+        self.pull.wake(now);
+        self.start(Timer::Quiet, pull::QUIET + Duration::from_millis(20));
+        if !sideways && !self.pull.busy() {
+            if let View::Expanded(kind) = self.state.view() {
+                // With two sides, the one under the pointer scrolls.
+                let at = self.cursor().map(|x| x + self.area.0 - self.start_x);
+                let kind = at.and_then(|x| self.side(x)).unwrap_or(kind);
+                if self.views.get(kind).map_or(Ok(false), |a| a.scroll(&self.ui, -delta * 0.4))? {
+                    // The rest of this gesture must not close the island.
+                    self.pull.take(now);
+                    return Ok(());
+                }
+            }
+        }
+        // Touchpads send fine steps and may be set to move content with the
+        // fingers, which flips the sign. Wheels send whole notches, which only
+        // a Mac flips too.
+        let notch = delta % 120.0 == 0.0;
+        let flips = !notch || cfg!(target_os = "macos");
+        let by = if !sideways && flips && os::touchpad_flipped() { -delta } else { delta };
+        let free = !sideways || self.state.can_swipe();
+        if let Some(step) = self.pull.scroll(by, sideways, notch, free, !self.config.single, now) {
+            let speed = self.pull.speed();
+            return self.step(step, speed);
+        }
+        // One notch comes all at once, so it needs a softer start.
+        if self.pull.pulling() { self.give(if notch { 110 } else { 45 }) } else { Ok(()) }
+    }
+}
+
+/// Identifies a song across updates. Length matters because it arrives late.
+fn lyrics_key(t: &media::Track) -> String {
+    format!("{}\n{}\n{}", t.title, t.artist, t.length.round())
+}
+
+fn moves(config: &Config) -> bool {
+    match config.motion {
+        Motion::Windows => os::animations_on(),
+        Motion::On => true,
+        Motion::Off => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FavOutcome {
+    Ignore,
+    UserChanged { save: bool, reassert_seq: Option<u64> },
+}
+
+/// Tracks ordering between external `favourite` edits and user star clicks in
+/// the media worker so neither stale acks nor newer user actions can get stuck
+/// or be discarded.
+#[derive(Default)]
+struct FavouriteSync {
+    next_set_seq: u64,
+    pending_set_seq: Option<u64>,
+    seen_user_rev: u64,
+}
+
+impl FavouriteSync {
+    fn begin_external(&mut self) -> u64 {
+        self.next_set_seq = self.next_set_seq.wrapping_add(1);
+        self.pending_set_seq = Some(self.next_set_seq);
+        self.next_set_seq
+    }
+
+    /// Reconciles a worker report `(reported, ack)` with `config_fav`.
+    /// User revisions are tracked independently from external `set_seq` acks so
+    /// a newer explicit user click is never discarded while an external
+    /// `SetFavourite` is in flight.
+    fn apply_worker(
+        &mut self,
+        config_fav: &mut Option<String>,
+        reported: Option<String>,
+        ack: media::FavouriteAck,
+    ) -> FavOutcome {
+        if ack.user_rev > self.seen_user_rev {
+            self.seen_user_rev = ack.user_rev;
+            let reassert_seq = if let Some(pending) = self.pending_set_seq {
+                if ack.set_seq < pending {
+                    Some(self.begin_external())
+                } else {
+                    self.pending_set_seq = None;
+                    None
+                }
+            } else {
+                None
+            };
+            let save = *config_fav != reported;
+            if save || reassert_seq.is_some() {
+                *config_fav = reported;
+                return FavOutcome::UserChanged { save, reassert_seq };
+            }
+            return FavOutcome::Ignore;
+        }
+        if let Some(pending) = self.pending_set_seq {
+            if ack.set_seq >= pending {
+                self.pending_set_seq = None;
+            }
+        }
+        FavOutcome::Ignore
+    }
+}
+
+/// Whether incoming events for `tool` should be accepted and allowed to create
+/// or update the AI view. Goes by the switches alone: the tool's settings file
+/// may be half written just now, and a hook can also be in a project's own file.
+fn tool_wanted(config: &Config, tool: usize) -> bool {
+    match tool {
+        0 => config.hooked,
+        1 => config.logged,
+        2 => config.agent,
+        _ => false,
+    }
+}
+
+/// Only renew AI-tool hooks on startup when the user previously authorized the
+/// integration (its hook entry is already present in the tool's settings file).
+/// Any other tool is asked about first. Externally flipping a flag in
+/// `settings.txt` must never grant consent across restarts.
+fn should_renew_tool(configured: bool, available: bool, already_authorized: bool) -> bool {
+    configured && available && already_authorized
+}
+
+#[cfg(test)]
+mod tests {
+    /// The canvas of a Mac is the one made for a split bar.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_split_bar_only_ever_opens_outwards() {
+        let middle = CANVAS.0 / 2.0;
+        for camera in [150.0, 185.0, 230.0] {
+            // Nothing, music alone, AI alone with every tool, and both.
+            for (first, second) in [(0.0, 0.0), (240.0, 0.0), (0.0, 370.0), (240.0, 130.0), (PILL, 370.0)] {
+                let (left, right) = (camera / 2.0 + first, camera / 2.0 + second + pet::ROOM);
+                for both in [true, false] {
+                    let card = opened((left, right), both);
+                    let end = card.from + card.width;
+                    assert!(card.from <= middle - left && end >= middle + right, "{camera} {first} {second} {card:?}");
+                    assert!(card.width >= if both { SIDE * 2.0 } else { EXPANDED_WIDTH });
+                    // With the gear beside it, it stays on the canvas.
+                    assert!(card.from >= 0.0 && end + GAP + PILL <= CANVAS.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_split_bar_keeps_clear_of_the_camera() {
+        for camera in [150.0, 185.0, 230.0f32] {
+            for parts in [(0.0, 0.0), (240.0, 0.0), (0.0, 116.0), (240.0, 300.0)] {
+                // Sides as long as their parts, and both as long as the longer.
+                let long = f32::max(parts.0, parts.1);
+                for sides in [parts, (long, long)] {
+                    let (first, second, shift) = split_bar(parts, sides, camera);
+                    let (left_edge, right_edge) = ((CANVAS.0 - camera) / 2.0, (CANVAS.0 + camera) / 2.0);
+                    // Each part keeps to the outer end of its side.
+                    assert_eq!((first, second + parts.1), (left_edge - sides.0, right_edge + sides.1));
+                    let width = camera + sides.0 + sides.1;
+                    assert!((CANVAS.0 / 2.0 + shift - width / 2.0 - first).abs() < 0.01);
+                }
+            }
+        }
+    }
+
+    use super::*;
+
+    #[test]
+    fn the_lyrics_beside_the_player_fit_the_canvas() {
+        let card = song(0.0);
+        assert_eq!(card.from + card.width / 2.0, CANVAS.0 / 2.0);
+        // With the gear beside it, and room for a spring that overshoots.
+        assert!(card.from >= 0.0 && card.from + card.width + GAP + PILL + 8.0 <= CANVAS.0);
+    }
+
+    #[test]
+    fn shrinking_never_drops_the_pointer() {
+        let (bar, card, short) = ((90.0, 550.0, 37.0), (114.0, 526.0, 248.0), (114.0, 526.0, 84.0));
+        // The bubble beside the bar stays covered once the card is open.
+        assert_eq!(cover(bar, card), (90.0, 550.0, 248.0));
+        assert_eq!(cover(card, short), card);
+    }
+
+    #[test]
+    fn favourite_sync_reconciles_external_updates_and_user_clicks() {
+        use media::FavouriteAck;
+        let ack = |set_seq, user_rev| FavouriteAck { set_seq, user_rev };
+
+        // External B -> stale A ignored -> ack B clears pending without rewriting.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let seq1 = sync.begin_external();
+        assert_eq!(seq1, 1);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("A".into()), ack(0, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+
+        // External B -> user selects C -> worker reports C -> delayed ack for B arrives.
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        let _ = sync.begin_external();
+        assert_eq!(
+            sync.apply_worker(&mut config_fav, Some("C".into()), ack(1, 1)),
+            FavOutcome::UserChanged { save: true, reassert_seq: None },
+        );
+        assert_eq!(config_fav.as_deref(), Some("C"));
+        assert_eq!(sync.pending_set_seq, None);
+        assert_eq!(sync.apply_worker(&mut config_fav, Some("B".into()), ack(1, 0)), FavOutcome::Ignore);
+        assert_eq!(config_fav.as_deref(), Some("C"));
+
+        // Multiple rapid external edits: B (1) then D (2).
+        let mut sync = FavouriteSync::default();
+        let mut config_fav = Some("B".to_owned());
+        assert_eq!(sync.begin_external(), 1);
+        assert_eq!(config_fav.as_deref(), Some("B"));
+        config_fav = Some("D".to_owned());

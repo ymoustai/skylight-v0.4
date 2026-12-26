@@ -186,6 +186,19 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Uses decoded artwork as this layer's blurred source image.
+    pub fn image(&self, ui: &Ui, pixels: &[u8], side: u32, amount: f32) -> Result<()> {
+        let surface = ui.gpu.image(pixels, side)?;
+        self.brush.SetStretch(CompositionStretch::UniformToFill)?;
+        self.brush.SetSurface(&surface)?;
+        self.set_blur(ui, amount)
+    }
+
+    /// Changes blur without rebuilding the image surface.
+    pub fn set_blur(&self, ui: &Ui, amount: f32) -> Result<()> {
+        self.blur.Properties()?.InsertScalar(&blur::AMOUNT.into(), amount.max(0.0) * ui.scale)
+    }
+
     /// Changes the size. What was drawn has to be drawn again.
     pub fn resize(&mut self, ui: &Ui, size: (f32, f32)) -> Result<()> {
         self.size = size;

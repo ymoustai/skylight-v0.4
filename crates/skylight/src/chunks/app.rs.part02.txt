@@ -1,0 +1,250 @@
+﻿    extras: Extras,
+    extras_right: Extras,
+    /// The island has had a look once.
+    dressed: bool,
+    /// The cover of the song that is on, for the look that matches it.
+    cover_art: Option<std::sync::Arc<media::Art>>,
+    battery: Option<(u8, bool)>,
+    /// Line between the two sides of a card, and how long it was drawn.
+    seam: Layer,
+    ruled: f32,
+    geared: bool,
+    /// The pointer is on it.
+    lit: bool,
+    saved_config: Config,
+    fav_sync: FavouriteSync,
+    save_trouble: Option<String>,
+    watch_trouble: Option<String>,
+    disconnect_trouble: [Option<String>; 3],
+    custom_store: crate::custom::CustomStore,
+    studio_draft: Option<crate::custom::CustomTheme>,
+    /// The draft as the editor was opened.
+    studio_base: Option<crate::custom::CustomTheme>,
+    studio_shades: [(f32, f32, f32); 2],
+    custom_trouble: Option<String>,
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    host: os::Host,
+}
+
+/// Every activity the app knows, separate from `App` so views and drawing
+/// tools can be borrowed at the same time.
+#[derive(Default)]
+struct Views {
+    music: Option<Music>,
+    ai: Option<Ai>,
+    notice: Option<Notice>,
+    call: Option<Call>,
+    /// A call the chat app tells more about. Shown instead of `call`.
+    voice: Option<Voice>,
+    runs: Option<Runs>,
+    connect: Option<Connect>,
+    focus: Option<Focus>,
+    todo: Option<Todo>,
+    status: Option<StatusView>,
+    memory: Option<Memory>,
+    plugins: Option<Plugins>,
+    visit: Option<Visit>,
+    menu: Option<Menu>,
+    update: Option<crate::views::update::UpdateView>,
+}
+
+impl Views {
+    /// Every view there is.
+    fn all(&mut self) -> impl Iterator<Item = &mut dyn Activity> {
+        let all: [Option<&mut dyn Activity>; 15] = [
+            self.connect.as_mut().map(|v| v as _),
+            self.music.as_mut().map(|v| v as _),
+            self.ai.as_mut().map(|v| v as _),
+            self.notice.as_mut().map(|v| v as _),
+            self.call.as_mut().map(|v| v as _),
+            self.voice.as_mut().map(|v| v as _),
+            self.runs.as_mut().map(|v| v as _),
+            self.focus.as_mut().map(|v| v as _),
+            self.todo.as_mut().map(|v| v as _),
+            self.status.as_mut().map(|v| v as _),
+            self.memory.as_mut().map(|v| v as _),
+            self.plugins.as_mut().map(|v| v as _),
+            self.visit.as_mut().map(|v| v as _),
+            self.menu.as_mut().map(|v| v as _),
+            self.update.as_mut().map(|v| v as _),
+        ];
+        all.into_iter().flatten()
+    }
+
+    fn get(&mut self, kind: Kind) -> Option<&mut dyn Activity> {
+        match kind {
+            Kind::Music => self.music.as_mut().map(|v| v as _),
+            Kind::Ai => self.ai.as_mut().map(|v| v as _),
+            Kind::Notice => self.notice.as_mut().map(|v| v as _),
+            Kind::Call => match &mut self.voice {
+                Some(v) => Some(v as _),
+                None => self.call.as_mut().map(|v| v as _),
+            },
+            Kind::Run => self.runs.as_mut().map(|v| v as _),
+            Kind::Connect => self.connect.as_mut().map(|v| v as _),
+            Kind::Focus => self.focus.as_mut().map(|v| v as _),
+            Kind::Todo => self.todo.as_mut().map(|v| v as _),
+            Kind::Status => self.status.as_mut().map(|v| v as _),
+            Kind::Memory => self.memory.as_mut().map(|v| v as _),
+            Kind::Plugin => self.plugins.as_mut().map(|v| v as _),
+            Kind::Pet => self.visit.as_mut().map(|v| v as _),
+            Kind::Menu => self.menu.as_mut().map(|v| v as _),
+            Kind::Update => self.update.as_mut().map(|v| v as _),
+        }
+    }
+}
+
+thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+/// Runs `f` unless the app is already busy further up the stack.
+fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+pub fn run() -> Result<()> {
+    APP.set(Some(App::new()?));
+    with(|a| {
+        match Config::watch() {
+            Ok(watch) => {
+                a.config_watch = Some(watch);
+                a.watch_trouble = None;
+            }
+            Err(reason) => {
+                eprintln!("skylight: live settings reload disabled: {reason}");
+                a.watch_trouble = Some(reason);
+            }
+        }
+        // Reconcile once after installing the watcher so edits made between
+        // Config::load() and watcher registration are not missed.
+        if let Ok(text) = std::fs::read_to_string(Config::path()) {
+            if let Some(config) = Config::update(&text, &a.config) {
+                if a.sync_config(config).unwrap_or(false) {
+                    a.saved_config = a.config.clone();
+                }
+            }
+        }
+        a.windows.hang(a.config.notch)?;
+        a.dress()?;
+        a.dressed = true;
+        if std::env::args().any(|arg| arg == SHOW) {
+            a.open_settings(Page::Look)?;
+        }
+        a.start(Timer::Minute, Duration::from_secs(60));
+        a.start(Timer::Look, LOOK);
+        let _ = power::start(a.windows.input);
+        a.powered()?;
+        sources::bluetooth::start();
+        a.measure()?;
+        sources::calls::start((call::ICON * a.ui.scale) as u32);
+        a.set_keys();
+        a.views.focus = Focus::new(&a.ui, &a.main, &a.bubble, a.config.focus, a.config.rest).ok();
+        a.state.set_ready(Kind::Focus, a.config.focus_card);
+        a.views.todo = Todo::new(&a.ui, &a.main, &a.bubble).ok();
+        a.state.set_ready(Kind::Todo, a.config.todo_card);
+        a.battery = power::read().map(power::Reading::level);
+        a.load_icon();
+        a.clock();
+        a.keep_pet()?;
+        // To see how a trouble looks without being in a call.
+        if guide::pretended().is_some() {
+            let found = sources::calls::running().into_iter().find(|p| sources::voice::is(&p.1));
+            a.call(found.map(|(pid, path)| sources::calls::Call {
+                name: sources::voice::name(), icon: None, path, pids: vec![pid], since: ai::now(),
+            }))?;
+        }
+        a.refresh()
+    });
+    // After the island is up, so the first readings have somewhere to go.
+    with(|a| {
+        for (tool, on) in [a.config.hooked, a.config.logged, a.config.agent].into_iter().enumerate() {
+            // Switched off in the file while the island was closed.
+            if !on && connect::present(tool) {
+                a.let_go(tool);
+                continue;
+            }
+            let found = connect::available(tool);
+            if should_renew_tool(on, found, connect::present(tool)) {
+                if tool == 2 {
+                    let installed = connect::installed_commands(tool).unwrap_or(false);
+                    a.config.commands = installed;
+                    a.saved_config.commands = installed;
+                }
+                // If this fails, the switch in settings stays off and says why
+                // when clicked.
+                let _ = connect::renew(tool, a.config.commands);
+            } else if on && found {
+                a.pending.push(connect::Pending { tool, trouble: None });
+            }
+        }
+        ai::follow(a.config.logged);
+        // Starting up leaves a lot behind.
+        a.start(Timer::Trim, Duration::from_secs(8));
+        if !a.pending.is_empty() {
+            a.views.connect = Some(Connect::new(&a.ui, &a.main)?);
+            a.state.set_ready(Kind::Connect, true);
+            a.sync_connect()?;
+            if !std::env::args().any(|arg| arg == AGAIN) {
+                return a.alert(Kind::Connect);
+            }
+        }
+        Ok(())
+    });
+    ai::start();
+    plugins::sync();
+    let done = os::listen();
+    plugins::stop();
+    // Stop and join the config watcher before destroying windows or host state.
+    with(|a| a.config_watch = None);
+    APP.set(None);
+    done
+}
+
+/// Canvas left, right and bottom.
+type Area = (f32, f32, f32);
+
+/// Input area of an open island, so shrinking never drops the pointer.
+/// Places a long bar split round a camera, from the widths of its two parts and
+/// the lengths of its two sides: where each part starts, and how far the middle
+/// of the whole is from that of the camera. What is in a side keeps to its
+/// outer end.
+fn split_bar((_, second): (f32, f32), (one, other): (f32, f32), camera: f32) -> (f32, f32, f32) {
+    let edge = (CANVAS.0 - camera) / 2.0;
+    (edge - one, edge + camera + other - second, (other - one) / 2.0)
+}
+
+/// The card a split bar opens into, or one with the lyrics beside the player.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Opened {
+    /// Left edge and width on the canvas.
+    from: f32,
+    width: f32,
+    /// Music on the left of the camera and the AI tools on the right.
+    pair: bool,
+    /// The full lyrics are open beside the player. On a card with both, they
+    /// take the AI tools' side.
+    sung: bool,
+}
+
+/// Places that card, from how far the bar reaches to each side of the camera's
+/// middle, and whether it has `both` music and AI on it. It only opens
+/// outwards: no edge of the bar ends up outside it.
+fn opened((left, right): (f32, f32), both: bool) -> Opened {
+    let middle = CANVAS.0 / 2.0;
+    if both {
+        let (left, right) = (left.max(SIDE), right.max(SIDE));
+        return Opened { from: middle - left, width: left + right, pair: true, sung: false };
+    }
+    // One card alone opens under its own side of the bar.
+    let width = (left + right).max(EXPANDED_WIDTH);
+    Opened { from: middle + (right - left - width) / 2.0, width, pair: false, sung: false }
+}
+
+/// The card with the player on the left and the lyrics on the right.
+/// It is never narrower than the closed bar, `rested`.
+fn song(rested: f32) -> Opened {
+    let width = SONG_WIDTH.max(rested);
+    Opened { from: left(width), width, pair: false, sung: true }
+}
+
+fn cover(old: Area, new: Area) -> Area {
+    (old.0.min(new.0), old.1.max(new.1), old.2.max(new.2))

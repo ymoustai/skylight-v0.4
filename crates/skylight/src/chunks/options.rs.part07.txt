@@ -1,0 +1,250 @@
+﻿            self.custom_store.sweep();
+        }
+        self.follow(&before)?;
+        // Shows the draft as it changes, and the saved look again after it.
+        if window && (page == Page::Editor || (was == Page::Editor && self.config.theme == before.theme)) {
+            self.dress()?;
+            self.refresh()?;
+        }
+        // Leaves edits made in the file alone unless something changed here.
+        if let_go || (save && (self.config != before || self.save_trouble.is_some())) {
+            self.save_config();
+        }
+        self.follow_link()?;
+        if window {
+            // The steps have a page of their own.
+            let page = if page == Page::Search && self.step.is_some() && self.step != step { Page::Talk } else { page };
+            self.turn(page, trouble)?;
+        } else {
+            self.fill_menu(page, trouble)?;
+            self.fill_settings(None, None)?;
+        }
+        self.refresh()
+    }
+
+    /// Applies what is different from `before`.
+    pub(super) fn follow(&mut self, before: &Config) -> Result<()> {
+        let now = self.config.clone();
+        if let Some(chat) = self.chat.as_ref().filter(|_| now.discord_app != before.discord_app) {
+            chat.use_app(&now.discord_app);
+        }
+        if now.motion != before.motion {
+            self.ui.motion = moves(&now);
+        }
+        if now.notch != before.notch {
+            self.windows.hang(now.notch)?;
+        }
+        let words = now.lang != before.lang;
+        if words {
+            crate::i18n::set(now.lang);
+            self.clock();
+            // The menu's rows were written in the other language.
+            let menu_page = self.views.menu.as_ref().map_or(Page::Main, |m| m.page);
+            self.fill_menu(menu_page, None)?;
+            if let Some(settings) = &self.settings {
+                settings.frame.set_title(tr("Skylight settings"));
+            }
+        }
+        if words || now.font != before.font {
+            self.set_font()?;
+            self.repaint()?;
+        }
+        if now.split_long != before.split_long {
+            self.shown = None;
+        }
+        if now.theme != before.theme || now.match_art != before.match_art || now.notch != before.notch || now.private != before.private {
+            self.dress()?;
+        }
+        if now.fullscreen != before.fullscreen {
+            self.windows.show(!self.unseen());
+        }
+        if now.hide != before.hide {
+            self.look()?;
+        }
+        if now.pet != before.pet {
+            self.keep_pet()?;
+        }
+        if (now.pet, now.visits) != (before.pet, before.visits) {
+            self.plan_visit();
+            // It comes at once, so that one sees what was chosen.
+            if now.pet.is_some() && now.visits {
+                self.visit(Why::New)?;
+            }
+        } else if let (Some(pet), true) = (now.pet, now.pet_names != before.pet_names) {
+            // It says how it likes the name.
+            if now.visits && now.nickname(pet).is_some() && now.nickname(pet) != before.nickname(pet) {
+                self.visit(Why::Named)?;
+            }
+        } else if now.visit_minutes != before.visit_minutes {
+            self.plan_visit();
+        }
+        if now.memory != before.memory {
+            self.measure()?;
+        }
+        if now.focus_card != before.focus_card {
+            // A timer is not left running where it cannot be seen.
+            if let Some(view) = self.views.focus.as_mut().filter(|_| !now.focus_card) {
+                view.stop(&self.ui)?;
+            }
+            self.state.set_ready(Kind::Focus, now.focus_card);
+            self.focus_changed();
+        }
+        if now.todo_card != before.todo_card {
+            self.state.set_ready(Kind::Todo, now.todo_card);
+            // Closes it, should it be open.
+            self.state.set_live(Kind::Todo, false);
+        }
+        if now.bar_icon != before.bar_icon {
+            picture::forget_icon(&before.bar_icon);
+            self.load_icon();
+        }
+        if (now.bar_clock, now.bar_date) != (before.bar_clock, before.bar_date) {
+            self.clock();
+        }
+        if (now.focus, now.rest) != (before.focus, before.rest) {
+            if let Some(view) = &mut self.views.focus {
+                view.lengths(&self.ui, now.focus, now.rest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies `config` if it differs from the current one, returning whether
+    /// anything changed.
+    pub(super) fn sync_config(&mut self, mut config: Config) -> Result<bool> {
+        let before = self.config.clone();
+        // Never allow an external settings edit to enable AI-tool hooks or
+        // silently alter command approval prompts.
+        apply_external_ai_consent(&before, &mut config);
+        if config == before {
+            return Ok(false);
+        }
+        self.config = config;
+        // First, and whatever becomes of the rest: a tool that was switched off
+        // must not keep our hook because something could not be drawn.
+        let disconnects = external_ai_disconnects(&before, &self.config);
+        for tool in (0..disconnects.len()).filter(|t| disconnects[*t]) {
+            // Nothing of ours is in a tool that still waits for an answer.
+            if self.pending.iter().any(|p| p.tool == tool) {
+                self.pending.retain(|p| p.tool != tool);
+            } else {
+                self.let_go(tool);
+            }
+        }
+        if self.config.discord_app != before.discord_app {
+            // A sign-in belongs to the app that made it.
+            if let Some(chat) = &self.chat {
+                chat.unlink();
+            }
+            (self.waiting, self.trouble) = (false, None);
+        }
+        if self.config.theme.back == Back::Picture && self.config.theme.art().is_none() {
+            self.loaded = None;
+        }
+        // This edit is not seen again, so a step that fails does not stop the others.
+        let mut done = self.follow(&before);
+        self.shades = self.config.theme.shades();
+        self.state.wide = self.config.wide;
+        self.state.quiet = self.config.hide_when_idle && self.settings.is_none();
+        self.state.no_ai = !self.config.usage;
+        self.state.ai_off_bar = !self.config.bar_ai;
+        if self.config.numbers != before.numbers {
+            if let Some(view) = &mut self.views.ai {
+                view.numbers = self.config.numbers;
+            }
+        }
+        if !self.config.replies && before.replies {
+            if let Some(view) = &mut self.views.ai {
+                view.forget_replies();
+            }
+        }
+        if !self.config.calls && before.calls {
+            done = done.and(self.voice(None));
+            done = done.and(self.call(None));
+        }
+        if self.config.notify != before.notify {
+            self.notices.allow(self.config.notify.clone());
+        }
+        if self.config.shortcuts != before.shortcuts || self.config.keys != before.keys {
+            self.set_keys();
+        }
+        if self.config.logged != before.logged {
+            ai::follow(self.config.logged);
+        }
+        if let Some(view) = self.views.ai.as_mut().filter(|_| disconnects.contains(&true)) {
+            for tool in (0..disconnects.len()).filter(|t| disconnects[*t]) {
+                done = done.and(view.disconnect(&self.ui, tool));
+            }
+            self.sync_ai();
+        }
+        if disconnects.contains(&true) {
+            done = done.and(self.sync_connect());
+        }
+        if self.config.startup != before.startup {
+            autostart::set(self.config.startup);
+        }
+        if self.config.favourite != before.favourite {
+            let seq = self.fav_sync.begin_external();
+            let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
+        }
+        done.map(|()| true)
+    }
+
+    /// Takes our hook out of a tool that was switched off in the file. An edit
+    /// there may do that, but never add one. What went wrong stays on the
+    /// tool's row until it is solved.
+    pub(super) fn let_go(&mut self, tool: usize) {
+        self.disconnect_trouble[tool] = connect::set(tool, false, false).err().map(|err| {
+            let message = disconnect_error_message(tool, &err);
+            eprintln!("skylight: {message}");
+            message
+        });
+    }
+
+    pub(super) fn save_config(&mut self) {
+        match self.config.save_pending(&mut self.saved_config) {
+            Ok(Some(merged)) => {
+                self.save_trouble = None;
+                let _ = self.sync_config(merged);
+                self.saved_config = self.config.clone();
+            }
+            Ok(None) => {
+                self.save_trouble = None;
+            }
+            Err(error) => {
+                let message = save_error_message(&error);
+                eprintln!("skylight: {message}");
+                self.save_trouble = Some(message);
+                let _ = self.fill_settings(None, None);
+            }
+        }
+    }
+
+    /// The look on the island: the draft in the theme editor, or else the saved one.
+    pub(super) fn shown_theme(&self) -> Theme {
+        let saved = &self.config.theme;
+        self.studio_draft.as_ref().map_or_else(|| saved.clone(), |d| d.to_theme(&self.custom_store, saved))
+    }
+
+    /// Gives the island the look from the settings, or that of a draft.
+    pub(super) fn dress(&mut self) -> Result<()> {
+        let mut theme = self.shown_theme();
+        // Text and icons stay as the saved look has them, not a draft.
+        let saved = self.config.theme.clone();
+        // A camera is black, so a white island cannot join it.
+        if theme.paper() && self.windows.camera().is_some() {
+            theme.tint = if theme.angel { [10, 18, 48] } else { [98, 10, 22] };
+        }
+        // The cover takes the place of the look, but not of one being edited.
+        let worn = self.cover_art.clone().filter(|_| self.config.match_art && self.studio_draft.is_none());
+        if let Some(art) = &worn {
+            let (r, g, b) = art.accent;
+            let (hue, rich, _) = to_hsv([r, g, b].map(|v| (v * 255.0) as u8));
+            theme.tint = from_hsv(hue, (rich * 1.5).min(0.85), 0.22);
+            theme.line = from_hsv(hue, (rich * 1.3).min(0.9), 1.0);
+            (theme.back, theme.kit, theme.lent) = (Back::Picture, None, false);
+            (theme.cover, theme.blur, theme.vivid) = (45, 24, 160);
+            (theme.edge, theme.pen, theme.shine) = (theme.edge.max(75), theme.pen.max(2), theme.shine.max(20));
+            theme.spots[0] = Spot::default();
+            let size = (art.side, art.side);
+            self.picture.SetSurface(&self.ui.gpu.picture(&soften(&art.pixels, art.side), size)?)?;

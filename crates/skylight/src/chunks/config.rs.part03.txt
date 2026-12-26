@@ -1,0 +1,250 @@
+﻿                    }
+                }
+                "theme_colour" => c.theme.tint = unhex(value).unwrap_or(c.theme.tint),
+                "theme_cover" => c.theme.cover = number(c.theme.cover),
+                "theme_blur" => c.theme.blur = number(c.theme.blur),
+                "theme_vivid" => c.theme.vivid = number(c.theme.vivid),
+                "theme_edge" => c.theme.edge = number(c.theme.edge),
+                "theme_shine" => c.theme.shine = number(c.theme.shine),
+                "theme_corners" => c.theme.round = number(c.theme.round),
+                "theme_corner_style" => c.theme.corner = corner(value).unwrap_or(c.theme.corner),
+                "theme_corners_before" => {
+                    c.theme.kept = value.split_once(' ').and_then(|(style, size)| Some((corner(style)?, size.parse().ok()?)))
+                }
+                "theme_line_colour" => c.theme.line = unhex(value).unwrap_or(c.theme.line),
+                "theme_line_width" => c.theme.pen = number(c.theme.pen),
+                "theme_snow" => c.theme.snow = on,
+                "theme_tree" => c.theme.tree = on,
+                "theme_ribbon" => c.theme.ribbon = on,
+                "theme_angel" => c.theme.angel = on,
+                "theme_match_art" => c.match_art = on,
+                "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
+                "notch" => c.notch = on,
+                "notch_split" => c.notch_split = on,
+                "split_long" => c.split_long = on,
+                "settings_black" => c.settings_black = number(100).min(100),
+                "show_in_fullscreen" => c.fullscreen = on,
+                "stretchy" => c.stretchy = on,
+                "swipe_moves_one" => c.single = on,
+                "auto_hide" => {
+                    c.hide = match value {
+                        "off" => Hide::Off,
+                        "always" => Hide::Always,
+                        _ => Hide::Apps,
+                    }
+                }
+                "top_edge" => c.edge = on,
+                "alerts_while_hidden" => c.alerts = on,
+                "animations" => {
+                    c.motion = match value {
+                        "on" => Motion::On,
+                        "off" => Motion::Off,
+                        _ => Motion::Windows,
+                    }
+                }
+                "power_alerts" => c.power = on,
+                "bluetooth_alerts" => c.devices = on,
+                "low_battery" => c.low = number(20).clamp(5, 50),
+                "memory" => {
+                    c.memory = match value {
+                        "off" => Memory::Off,
+                        "bar" => Memory::Bar,
+                        _ => Memory::Open,
+                    }
+                }
+                "pet" => c.pet = Animal::named(value),
+                "pet_names" => {
+                    c.pet_names.clear();
+                    for (pet, name) in value.split(';').filter_map(|one| one.split_once(':')) {
+                        if let Some(pet) = Animal::named(pet.trim()) {
+                            c.name_pet(pet, name);
+                        }
+                    }
+                }
+                "pet_visits" => c.visits = on,
+                "pet_minutes" => c.visit_minutes = number(45).clamp(5, 600),
+                "pet_after_ai" => c.visit_done = on,
+                "pet_after_notifications" => c.visit_notice = on,
+                "hide_when_idle" => c.hide_when_idle = on,
+                "wide" => c.wide = on,
+                "lyrics" => c.lyrics = on,
+                "lyrics_beside" => c.lyrics_beside = on,
+                "replies" => c.replies = on,
+                "private" => c.private = on,
+                "look_for_updates" => c.updates = on,
+                "connect_ai_tool" => c.hooked = on,
+                "logged_ai_tool" => c.logged = on,
+                "third_ai_tool" => c.agent = on,
+                "third_ai_tool_commands" => c.commands = on,
+                "usage" => c.usage = on,
+                "start_with_windows" => c.startup = on,
+                "usage_percent" => c.numbers = on,
+                "calls" => c.calls = on,
+                "voice_chat_offered" => c.offered = on,
+                "focus_minutes" => c.focus = value.parse().unwrap_or(25).clamp(1, 600),
+                "break_minutes" => c.rest = value.parse().unwrap_or(5).clamp(1, 600),
+                "pause_music_on_break" => c.quiet_break = on,
+                "focus_on_island" => c.focus_card = on,
+                "todo_on_island" => c.todo_card = on,
+                "plugin_updates" => c.plugin_news = on,
+                "plugins_update_themselves" => c.plugin_auto = on,
+                "bar_icon" => c.bar_icon = value.into(),
+                "bar_ai" => c.bar_ai = on,
+                "bar_date" => c.bar_date = on,
+                "bar_clock" => c.bar_clock = on,
+                "bar_battery" => c.bar_battery = on,
+                "bar_tasks" => c.bar_tasks = on,
+                "shortcuts" => c.shortcuts = on,
+                "key_open" => c.keys[0] = value.into(),
+                "key_next_player" => c.keys[1] = value.into(),
+                "key_play" => c.keys[2] = value.into(),
+                "language" => c.lang = Lang::from_code(value),
+                "font" => c.font = (!value.is_empty()).then(|| value.into()),
+                "favourite" => c.favourite = (!value.is_empty()).then(|| value.into()),
+                "device_looks" => c.looks = value.split('|').filter_map(look).collect(),
+                "notify" => {
+                    c.notify = value.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                }
+                "discord_app" => c.discord_app = discord_id(value).unwrap_or_default(),
+                "custom_theme" => c.active_custom = (!value.is_empty()).then(|| value.into()),
+                other => match slot(other) {
+                    Some((i, "")) => c.theme.pictures[i] = (!value.is_empty()).then(|| value.into()),
+                    Some((i, "_place")) => {
+                        let all: Vec<u32> = value.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                        if let [zoom, across, down] = all[..] {
+                            c.theme.spots[i] = Spot { zoom, across, down };
+                        }
+                    }
+                    Some((LENT, "_shown")) => c.theme.lent = value == "yes",
+                    _ => {}
+                },
+            }
+        }
+        c.theme = c.theme.tidy();
+        c
+    }
+
+    /// What the user calls this pet.
+    pub fn nickname(&self, pet: Animal) -> Option<&str> {
+        self.pet_names.iter().find(|n| n.0 == pet).map(|n| n.1.as_str())
+    }
+
+    /// Gives a pet a name, or takes it away with an empty one.
+    pub fn name_pet(&mut self, pet: Animal, name: &str) {
+        // One line of the file has them all, with these between them.
+        let clean: String = name.chars().filter(|c| !c.is_control() && *c != ';').collect();
+        let clean: String = clean.trim().chars().take(NICKNAME).collect();
+        self.pet_names.retain(|n| n.0 != pet);
+        if !clean.is_empty() {
+            self.pet_names.push((pet, clean.trim_end().to_owned()));
+            self.pet_names.sort_by_key(|n| Animal::ALL.iter().position(|a| *a == n.0));
+        }
+    }
+
+    fn text(&self) -> String {
+        let yes = |b| if b { "yes" } else { "no" };
+        let t = &self.theme;
+        let names = std::iter::once("theme").chain(Kit::ALL.into_iter().map(kit_name)).chain(["custom"]);
+        let pictures: String = names.zip(&t.pictures).zip(&t.spots).map(|((name, file), s)| {
+            let file = file.as_deref().unwrap_or("");
+            format!("{name}_picture = {file}\n{name}_picture_place = {} {} {}\n", s.zoom, s.across, s.down)
+        }).collect();
+        let looks = format!(
+            "# Skylight settings. The settings window changes all of these.\n\
+             # solid, glass or picture, and its colour.\n\
+             theme = {}\n\
+             theme_colour = {}\n\
+             # Percent of the colour over glass or a picture, blur in pixels, and\n\
+             # percent of colour strength, outline and light.\n\
+             theme_cover = {}\n\
+             theme_blur = {}\n\
+             theme_vivid = {}\n\
+             theme_edge = {}\n\
+             theme_shine = {}\n\
+             theme_line_colour = {}\n\
+             theme_line_width = {}\n\
+             # Snow, and Christmas trees with lights, inside the island with any theme.\n\
+             theme_snow = {}\n\
+             theme_tree = {}\n\
+             # A bow on the corner, with a pattern inside.\n\
+             theme_ribbon = {}\n\
+             # Wings at the sides, with a pearly inside.\n\
+             theme_angel = {}\n\
+             # Colours and backdrop from the cover of the song that is on.\n\
+             theme_match_art = {}\n\
+             # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
+             theme_corners = {}\n\
+             theme_corner_style = {}\n\
+             # A theme with a picture and corners of its own: edgerunners, spider or hunter,\n\
+             # and the corners to go back to after it.\n\
+             theme_kit = {}\n\
+             theme_corners_before = {}\n\
+             # Your picture for each theme that has one, and how it sits: zoom, from the\n\
+             # left and from the top, in percent.\n\
+             {}\
+             # Whether the custom picture is the one shown.\n\
+             custom_picture_shown = {}\n\
+             # Hang from the edge of the screen like a notch.\n\
+             notch = {}\n\
+             # On a Mac with a camera notch: a part of the bar on each side of it.\n\
+             notch_split = {}\n\
+             split_long = {}\n\
+             # The glass of the settings window, from 0 for clear to 100 for black.\n\
+             settings_black = {}\n\
+             show_in_fullscreen = {}\n\
+             # Hide by itself: off, apps (while an app window is in the way) or always.\n\
+             auto_hide = {}\n\
+             # Resting on the top edge of the screen calls it back.\n\
+             top_edge = {}\n\
+             alerts_while_hidden = {}\n\
+             # windows (like the system), on or off.\n\
+             animations = {}\n\
+             # Bend when pulled and lean towards the pointer.\n\
+             stretchy = {}\n\
+             # One swipe moves one card, or several if it is long or strong.\n\
+             swipe_moves_one = {}\n\
+             # Say when charging, power mode or battery change, and at which percent it is low.\n\
+             power_alerts = {}\n\
+             low_battery = {}\n\
+             bluetooth_alerts = {}\n\
+             # Memory use: off, open (in the open island), or bar (always).\n\
+             memory = {}\n\
+             # A small animal on the closed bar that reacts to music and builds.\n\
+             pet = {}\n\
+             # What you call them, such as owl: Hoot; red panda: Rosie\n\
+             pet_names = {}\n\
+             # The pet comes by in a card of its own now and then.\n\
+             pet_visits = {}\n\
+             # About how many minutes until it does so again.\n\
+             pet_minutes = {}\n\
+             # It also comes when an AI tool is done, and after notifications.\n\
+             pet_after_ai = {}\n\
+             pet_after_notifications = {}\n",
+            match t.back {
+                Back::Solid => "solid",
+                Back::Glass => "glass",
+                Back::Picture => "picture",
+            },
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.match_art), t.round, corner_name(t.corner),
+            t.kit.map_or("", kit_name),
+            t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
+            pictures,
+            yes(t.lent),
+            yes(self.notch), yes(self.notch_split), yes(self.split_long), self.settings_black, yes(self.fullscreen),
+            match self.hide {
+                Hide::Off => "off",
+                Hide::Apps => "apps",
+                Hide::Always => "always",
+            },
+            yes(self.edge), yes(self.alerts),
+            match self.motion {
+                Motion::Windows => "windows",
+                Motion::On => "on",
+                Motion::Off => "off",
+            },
+            yes(self.stretchy), yes(self.single), yes(self.power), self.low, yes(self.devices),
+            match self.memory {
+                Memory::Off => "off",
+                Memory::Open => "open",
+                Memory::Bar => "bar",
+            },

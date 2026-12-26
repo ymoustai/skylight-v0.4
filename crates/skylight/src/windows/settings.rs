@@ -71,7 +71,7 @@ impl Frame {
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
             // Lower than the middle, so the island stays in view.
             let (x, y) = ((sw - w) / 2, ((sh - h) * 2 / 3).max(0));
-            let title = HSTRING::from(tr("Skylight settings"));
+            let title = HSTRING::from(tr("Windows Island settings"));
             let shadow = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 w!("SkylightSettingsShadow"), &title, WS_POPUP,

@@ -1,0 +1,250 @@
+﻿
+    fn diagnostic_item(&self) -> Option<Item> {
+        if let Some(note) = &self.save_trouble {
+            Some(Item::Row(Row { label: tr("Changes were not saved").into(), note: note.clone(), end: End::Nothing, pick: None }))
+        } else {
+            self.watch_trouble.as_ref().map(|note| {
+                Item::Row(Row { label: tr("Live reload is off").into(), note: note.clone(), end: End::Nothing, pick: None })
+            })
+        }
+    }
+
+    /// Brings the window up to date, if it is open. With `only`, only when it
+    /// shows that page.
+    pub(super) fn fill_settings(&mut self, only: Option<Page>, trouble: Option<String>) -> Result<()> {
+        let Some(page) = self.settings.as_ref().map(|s| s.page) else { return Ok(()) };
+        // Results can be from any page.
+        if only.is_some_and(|p| p != page && page != Page::Search) { Ok(()) } else { self.turn(page, trouble) }
+    }
+
+    fn turn(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
+        if page == Page::Plugins {
+            self.sync_plugins()?;
+        }
+        let was = self.settings.as_ref().map(|s| s.page);
+        if page == Page::Store && was != Some(page) {
+            store::open();
+        } else if page != Page::Store && was == Some(Page::Store) {
+            store::close();
+        }
+        let items = match self.settings.as_ref().map(|s| s.sought()) {
+            Some(Ok(typed)) if page == Page::Search => crate::settings::results(typed, |page| self.items(page, None)),
+            _ => self.items(page, trouble),
+        };
+        let theme = self.shown_theme();
+        match &mut self.settings {
+            Some(s) => {
+                s.sync_custom_thumbs(&self.custom_store, self.studio_draft.as_ref());
+                s.fill(&self.ui, page, items, &theme)?;
+                // What the last page was drawn with is of no use any more.
+                if was != Some(page) {
+                    self.ui.gpu.trim();
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// How connecting the chat app is going.
+    pub(super) fn stage(&self) -> Stage {
+        if sources::voice::linked() && guide::pretended().is_none() {
+            Stage::On
+        } else if self.waiting {
+            Stage::Waiting
+        } else {
+            self.trouble.clone().map_or(Stage::Offer, Stage::Trouble)
+        }
+    }
+
+    /// Connecting the chat app worked or did not, or it was disconnected.
+    pub(super) fn linked(&mut self, trouble: Option<Trouble>) -> Result<()> {
+        let on = sources::voice::linked();
+        // Signing out of another app says so too, while this one is asked.
+        let asked = (on || trouble.is_some()) && std::mem::take(&mut self.waiting);
+        self.trouble = trouble;
+        let page = self.settings.as_ref().map(|s| s.page);
+        // Someone in the middle of the other guide stays there.
+        let busy = self.step.is_some_and(Step::messages);
+        if on && !busy {
+            self.step = None;
+        } else if let Some(step) = self.trouble.as_ref().and_then(Trouble::step).filter(|_| page == Some(Page::Talk) && !busy) {
+            self.go(Some(step));
+        }
+        self.follow_link()?;
+        if self.state.view() == View::Expanded(Kind::Menu) && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Talk) {
+            self.fill_menu(Page::Talk, None)?;
+        }
+        self.fill_settings(Some(Page::Talk), None)?;
+        // Otherwise nobody would see why nothing happens.
+        if asked && self.trouble.is_some() && page.is_none() && self.views.call.as_ref().is_some_and(Call::offers) {
+            return self.alert(Kind::Call);
+        }
+        self.refresh()
+    }
+
+    /// Brings the call card up to date with how connecting is going.
+    fn follow_link(&mut self) -> Result<()> {
+        let stage = self.stage();
+        if let Some(call) = &mut self.views.call {
+            call.follow(&self.ui, stage)?;
+            self.shown = None;
+        }
+        Ok(())
+    }
+
+    fn go(&mut self, step: Option<Step>) {
+        if step != self.step {
+            (self.step, self.gone) = (step, false);
+        }
+    }
+
+    /// Uses a copied ID of the user's own app.
+    fn adopt(&mut self, id: String) {
+        // A sign-in belongs to the app that made it.
+        if let Some(chat) = &self.chat {
+            chat.unlink();
+        }
+        self.config.discord_app = id;
+        self.trouble = None;
+        self.go(Some(Step::Allow));
+    }
+
+    /// The user is back at the window, maybe from the website.
+    pub(super) fn returned(&mut self) -> Result<()> {
+        let at = self.settings.as_ref().and_then(Settings::step);
+        if at == Some(Step::Make) && self.gone {
+            self.go(Some(Step::Copy));
+        }
+        if at.is_none() || self.step != Some(Step::Copy) {
+            return Ok(());
+        }
+        // Not the one that is in use, which may be here because it is wrong.
+        let copied = window::clipboard(self.windows.input).and_then(|text| discord_id(&text));
+        let before = self.config.clone();
+        if let Some(id) = copied.filter(|id| *id != before.discord_app) {
+            self.adopt(id);
+            self.follow(&before)?;
+            self.save_config();
+            self.follow_link()?;
+        }
+        if self.step == at {
+            return Ok(());
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.turning();
+        }
+        self.fill_settings(Some(Page::Talk), None)
+    }
+
+    pub(super) fn open_settings(&mut self, page: Page) -> Result<()> {
+        match &self.settings {
+            Some(s) => s.front(),
+            None => self.settings = Some(Settings::open(&self.ui, os::settings_proc(), self.config.settings_black as f32 / 100.0)?),
+        }
+        self.state.close();
+        self.state.peek(false);
+        self.state.reveal();
+        self.state.quiet = false;
+        self.look()?;
+        self.turn(page, None)?;
+        self.watch_settings();
+        self.trimming = true;
+        self.start(Timer::Trim, Duration::from_secs(3));
+        Ok(())
+    }
+
+    /// Looks behind the settings only while something of it can be seen.
+    pub(super) fn watch_settings(&mut self) {
+        let area = self.settings.as_ref().filter(|_| self.config.settings_black < 100 && !behind::hides()).and_then(|s| s.frame.area());
+        if area.is_some() || self.behind_settings.is_some() {
+            self.behind_settings.get_or_insert_with(|| behind::Behind::start(Pane::Settings)).watch(area);
+        }
+    }
+
+    /// Other windows may have come or gone behind the settings.
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn glance(&self) {
+        #[cfg(windows)]
+        if let Some(behind) = &self.behind_settings {
+            behind.again();
+        }
+    }
+
+    pub(super) fn close_settings(&mut self) -> Result<()> {
+        if self.settings.as_ref().is_some_and(Settings::listens) {
+            self.set_keys();
+        }
+        store::close();
+        self.settings = None;
+        self.watch_settings();
+        self.studio_draft = None;
+        self.custom_store.live = crate::custom::lent_image(&self.config.theme);
+        self.custom_store.sweep();
+        self.dress()?;
+        self.state.quiet = self.config.hide_when_idle;
+        self.start(Timer::Trim, Duration::from_secs(1));
+        self.look()?;
+        self.refresh()
+    }
+
+    /// Something in the settings was clicked, in the window or in the menu.
+    pub(super) fn picked(&mut self, pick: Pick, window: bool) -> Result<()> {
+        let page = if window { self.settings.as_ref().map(|s| s.page) } else { self.views.menu.as_ref().map(|m| m.page) };
+        let mut page = page.unwrap_or_default();
+        let mut trouble = None;
+        let before = self.config.clone();
+        let (was, step) = (page, self.step);
+        self.custom_store.live = crate::custom::lent_image(&before.theme);
+        // Saving or choosing a custom theme is not a change on top of it.
+        let restores = matches!(pick, Pick::CustomTheme(_) | Pick::SaveCustom);
+        // A slider says so often while it moves, and is saved once let go.
+        let save = !matches!(pick, Pick::Slide(_, _, false) | Pick::CustomSlide(_, _));
+        let let_go = page != Page::Editor && matches!(pick, Pick::Slide(_, _, true));
+        let c = &mut self.config;
+        match pick {
+            Pick::Page(to) => page = to,
+            Pick::Window => return self.open_settings(Page::Look),
+            Pick::Close => return self.close_settings(),
+            Pick::Chat => return self.open_settings(Page::Talk),
+            Pick::Theme(i) => {
+                c.active_custom = None;
+                c.theme.apply(i);
+                self.shades = c.theme.shades();
+                if c.theme.back == Back::Picture && c.theme.art().is_none() {
+                    picture::choose(c.theme.slot());
+                }
+            }
+            Pick::CustomTheme(id) => {
+                if let Some(ct) = self.custom_store.get(&id) {
+                    c.active_custom = Some(ct.id.clone());
+                    c.theme = ct.to_theme(&self.custom_store, &c.theme);
+                    self.shades = c.theme.shades();
+                    self.loaded = None;
+                }
+            }
+            Pick::OpenStudio => {
+                self.custom_trouble = self.custom_store.trouble.clone();
+                if !window {
+                    return self.open_settings(Page::Studio);
+                }
+                page = Page::Studio;
+            }
+            Pick::NewCustom => {
+                let id = self.custom_store.next_id();
+                let name = self.custom_store.free_name();
+                let draft = CustomTheme::from_theme(id, name, &c.theme, &self.custom_store);
+                self.studio_shades = draft.to_theme(&self.custom_store, &c.theme).shades();
+                self.studio_base = Some(draft.clone());
+                self.studio_draft = Some(draft);
+                self.custom_trouble = None;
+                if let Some(s) = &mut self.settings {
+                    s.rename_edit = None;
+                }
+                page = Page::Editor;
+            }
+            Pick::EditCustom(id) => {
+                if let Some(ct) = self.custom_store.get(&id).cloned() {
+                    self.studio_shades = ct.to_theme(&self.custom_store, &c.theme).shades();
+                    self.studio_base = Some(ct.clone());
+                    self.studio_draft = Some(ct);

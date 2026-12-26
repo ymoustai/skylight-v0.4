@@ -1,0 +1,308 @@
+--- a/crates/skylight/src/render/icons.rs
++++ b/crates/skylight/src/render/icons.rs
+@@ -248,6 +248,7 @@
+ pub const ISLAND: Icon = Icon { fill: "M8 9 L16 9 C20 9 20 15 16 15 L8 15 C4 15 4 9 8 9 Z", line: "", pen: (1.6, 0.0) };
+ /// Two arrows going round, for what comes back every day.
+ pub const REPEAT: Icon = Icon { fill: "", line: "M5 11.4 C5 8.6 6.8 7 9.4 7 L18 7 M15.4 4.4 L18 7 L15.4 9.6 M19 12.6 C19 15.4 17.2 17 14.6 17 L6 17 M8.6 14.4 L6 17 L8.6 19.6", pen: (0.0, 2.0) };
++pub const SHUFFLE: Icon = Icon { fill: "", line: "M4 7 L6.5 7 C10 7 14 17 17.5 17 L20 17 M16.5 13.5 L20 17 L16.5 20.5 M4 17 L6.5 17 C8.1 17 9.2 15.4 10.4 13.5 M13.6 10.5 C14.8 8.6 15.9 7 17.5 7 L20 7 M16.5 3.5 L20 7 L16.5 10.5", pen: (0.0, 1.8) };
+ pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
+ /// The arrow of a mouse, its tip at the upper left.
+ pub const POINTER: Icon = Icon { fill: "M5 3 L5 19 L9.4 15.2 L12.2 21 L14.8 19.8 L12 14.2 L18 13.8 Z", line: "", pen: (1.2, 0.0) };
+--- a/crates/skylight/src/sources/spotify.rs
++++ b/crates/skylight/src/sources/spotify.rs
+@@ -35,6 +35,41 @@
+     pub at: Instant,
+     pub art: Option<Arc<Art>>,
+     liked: Option<bool>,
++    shuffle: Option<bool>,
++    repeat: Option<Repeat>,
++}
++
++/// Spotify's repeat modes, kept separate from generic media commands.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Repeat {
++    Off,
++    Context,
++    Track,
++}
++
++impl Repeat {
++    fn api_value(self) -> &'static str {
++        match self {
++            Self::Off => "off",
++            Self::Context => "context",
++            Self::Track => "track",
++        }
++    }
++
++    pub fn next(self) -> Self {
++        match self {
++            Self::Off => Self::Context,
++            Self::Context => Self::Track,
++            Self::Track => Self::Off,
++        }
++    }
++}
++
++/// Current Spotify-only controls, available only for a matching Spotify track.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Controls {
++    pub shuffle: bool,
++    pub repeat: Repeat,
+ }
+ 
+ /// A Spotify Connect device of the account.
+@@ -51,6 +86,8 @@
+     Transfer(String),
+     Like(String, bool),
+     Control(Command),
++    Shuffle(bool),
++    Repeat(Repeat),
+ }
+ 
+ static NOW: Mutex<Option<Now>> = Mutex::new(None);
+@@ -131,6 +168,33 @@
+     }
+ }
+ 
++/// Returns Spotify controls only when the visible Spotify track matches the
++/// account's current Web API playback state. This also supports Spotify's local
++/// Windows session while still sending these controls through the Web API.
++pub fn controls_for(title: &str, app: &str) -> Option<Controls> {
++    if !app.to_lowercase().contains("spotify") {
++        return None;
++    }
++    let now = NOW.lock().unwrap();
++    let now = now.as_ref().filter(|n| same(&n.title, title))?;
++    Some(Controls {
++        shuffle: now.shuffle?,
++        repeat: now.repeat?,
++    })
++}
++
++pub fn set_shuffle(enabled: bool) {
++    if NOW.lock().unwrap().is_some() {
++        wish(Wish::Shuffle(enabled));
++    }
++}
++
++pub fn set_repeat(repeat: Repeat) {
++    if NOW.lock().unwrap().is_some() {
++        wish(Wish::Repeat(repeat));
++    }
++}
++
+ fn file(name: &str) -> PathBuf {
+     let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+     base.join("Skylight").join(name)
+@@ -311,6 +375,8 @@
+                 ("PUT", "/v1/me/player".into())
+             }
+             Wish::Like(uri, on) => (if on { "PUT" } else { "DELETE" }, format!("/v1/me/library?uris={}", encode(&uri))),
++            Wish::Shuffle(enabled) => ("PUT", format!("/v1/me/player/shuffle?state={enabled}")),
++            Wish::Repeat(repeat) => ("PUT", format!("/v1/me/player/repeat?state={}", repeat.api_value())),
+             Wish::Control(Command::Toggle) => {
+                 let playing = now().is_some_and(|n| n.playing);
+                 ("PUT", format!("/v1/me/player/{}", if playing { "pause" } else { "play" }))
+@@ -370,6 +436,13 @@
+             at: Instant::now(),
+             art,
+             liked,
++            shuffle: player["shuffle_state"].as_bool(),
++            repeat: match player["repeat_state"].as_str() {
++                Some("off") => Some(Repeat::Off),
++                Some("context") => Some(Repeat::Context),
++                Some("track") => Some(Repeat::Track),
++                _ => None,
++            },
+         });
+         true
+     }
+--- a/crates/skylight/src/sources/spotify_none.rs
++++ b/crates/skylight/src/sources/spotify_none.rs
+@@ -7,6 +7,29 @@
+     pub current: bool,
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Repeat {
++    Off,
++    Context,
++    Track,
++}
++
++impl Repeat {
++    pub fn next(self) -> Self {
++        match self {
++            Self::Off => Self::Context,
++            Self::Context => Self::Track,
++            Self::Track => Self::Off,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Controls {
++    pub shuffle: bool,
++    pub repeat: Repeat,
++}
++
+ pub fn liked(_title: &str, _app: &str) -> Option<bool> {
+     None
+ }
+@@ -20,3 +43,11 @@
+ }
+ 
+ pub fn transfer(_id: String) {}
++
++pub fn controls_for(_title: &str, _app: &str) -> Option<Controls> {
++    None
++}
++
++pub fn set_shuffle(_enabled: bool) {}
++
++pub fn set_repeat(_repeat: Repeat) {}
+--- a/crates/skylight/src/views/music.rs
++++ b/crates/skylight/src/views/music.rs
+@@ -36,6 +36,8 @@
+ const CONTROLS_Y: f32 = 144.0;
+ /// From play to the buttons beside it.
+ const STEP: f32 = 86.0;
++const SPOTIFY_STEP: f32 = 140.0;
++const SPOTIFY_PRESS_GUARD: Duration = Duration::from_millis(900);
+ const VOLUME_Y: f32 = 184.0;
+ const LOUD_X: f32 = PAD + 34.0;
+ /// Player icons and the button for the sound list.
+@@ -200,6 +202,11 @@
+     back: Skip,
+     toggle: Toggle,
+     next: Skip,
++    shuffle: Layer,
++    repeat: Layer,
++    spotify_controls: Option<spotify::Controls>,
++    shuffle_action_at: Option<Instant>,
++    repeat_action_at: Option<Instant>,
+     bead: Bead,
+     /// The button already shows what a press will do; the player answers later.
+     guess: Option<Instant>,
+@@ -243,6 +250,7 @@
+ 
+ impl Music {
+     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
++        let spotify_controls = spotify::controls_for(&track.title, &track.app);
+         let mut me = Self {
+             cover: Cover::new(ui)?,
+             bars: Bars::new(ui)?,
+@@ -256,6 +264,11 @@
+             back: Skip::new(ui, -1.0)?,
+             toggle: Toggle::new(ui, track.playing)?,
+             next: Skip::new(ui, 1.0)?,
++            shuffle: ui.layer((34.0, 34.0), |_| Ok(()))?,
++            repeat: ui.layer((34.0, 34.0), |_| Ok(()))?,
++            spotify_controls,
++            shuffle_action_at: None,
++            repeat_action_at: None,
+             bead: Bead::new(ui, &main.content)?,
+             guess: None,
+             way: 1.0,
+@@ -292,7 +305,7 @@
+             placed: None,
+         };
+         let put = main.content.Children()?;
+-        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip] {
++        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
+             put.InsertAtTop(&layer.visual)?;
+         }
+         for root in [&me.back.root, &me.toggle.root, &me.next.root] {
+@@ -310,6 +323,7 @@
+         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
+         me.lay(ui)?;
+         me.draw_song(ui)?;
++        me.draw_spotify_controls(ui)?;
+         Ok(me)
+     }
+ 
+@@ -361,6 +375,8 @@
+         ] {
+             put(root.cast()?, x + middle - side / 2.0, CONTROLS_Y - side / 2.0)?;
+         }
++        put(self.shuffle.visual.cast()?, x + w / 2.0 - SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
++        put(self.repeat.visual.cast()?, x + w / 2.0 + SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
+         put(self.seek.root.cast()?, x + SEEK_X, TIME_Y - 3.0)?;
+         put(self.loud.root.cast()?, x + LOUD_X, VOLUME_Y - 3.0)?;
+         for (i, level) in self.levels.iter().enumerate() {
+@@ -370,6 +386,25 @@
+         self.draw_loud_icons(ui)
+     }
+ 
++    fn draw_spotify_controls(&self, ui: &Ui) -> Result<()> {
++        let Some(state) = self.spotify_controls else {
++            return Ok(());
++        };
++        self.shuffle.redraw(ui, |c| {
++            c.disc((17.0, 17.0), 16.0, &c.white(if state.shuffle { 0.22 } else { 0.08 })?);
++            icon(c, &icons::SHUFFLE, (17.0, 17.0), 19.0, if state.shuffle { 1.0 } else { 0.52 })
++        })?;
++        self.repeat.redraw(ui, |c| {
++            let active = state.repeat != spotify::Repeat::Off;
++            c.disc((17.0, 17.0), 16.0, &c.white(if active { 0.22 } else { 0.08 })?);
++            icon(c, &icons::REPEAT, (17.0, 17.0), 19.0, if active { 1.0 } else { 0.52 })?;
++            if state.repeat == spotify::Repeat::Track {
++                c.text.draw(c.dc, "1", style(8.5, 750.0, Align::Center), (21.0, 19.0, 9.0, 10.0), &c.white(1.0)?)?;
++            }
++            Ok(())
++        })
++    }
++
+     fn draw_loud_icons(&self, ui: &Ui) -> Result<()> {
+         let w = self.col.width;
+         self.loud_icons.redraw(ui, |c| {
+@@ -422,6 +457,14 @@
+         let redraw = new_song || art(&self.track) != art(&track);
+         let toggled = self.track.playing != track.playing;
+         self.track = track;
++        let spotify_controls = spotify::controls_for(&self.track.title, &self.track.app);
++        if spotify_controls != self.spotify_controls {
++            self.spotify_controls = spotify_controls;
++            self.draw_spotify_controls(ui)?;
++            let visible = self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics);
++            self.shuffle.show(ui, visible && spotify_controls.is_some())?;
++            self.repeat.show(ui, visible && spotify_controls.is_some())?;
++        }
+         if new_song {
+             self.lines.clear();
+             self.line = None;
+@@ -997,6 +1040,8 @@
+         for layer in [&self.loud_icons, &self.strip] {
+             layer.show(ui, normal)?;
+         }
++        self.shuffle.show(ui, (normal || tower) && self.spotify_controls.is_some())?;
++        self.repeat.show(ui, (normal || tower) && self.spotify_controls.is_some())?;
+         self.lyrics.show(ui, normal && !sung && self.has_lyrics())?;
+         self.list.show(ui, open && !normal && !tower)?;
+         self.show_levels(ui)?;
+@@ -1135,7 +1180,23 @@
+         }
+         let near = |cx: f32, cy: f32, reach: f32| (x - cx).abs() <= reach && (y - cy).abs() <= reach;
+         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
+-        if near(w / 2.0, CONTROLS_Y, 24.0) {
++        if self.spotify_controls.is_some() && near(w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 19.0) {
++            self.touch(ui, w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
++            if self.shuffle_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
++                if let Some(state) = self.spotify_controls {
++                    spotify::set_shuffle(!state.shuffle);
++                    self.shuffle_action_at = Some(Instant::now());
++                }
++            }
++        } else if self.spotify_controls.is_some() && near(w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 19.0) {
++            self.touch(ui, w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
++            if self.repeat_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
++                if let Some(state) = self.spotify_controls {
++                    spotify::set_repeat(state.repeat.next());
++                    self.repeat_action_at = Some(Instant::now());
++                }
++            }
++        } else if near(w / 2.0, CONTROLS_Y, 24.0) {
+             self.touch(ui, w / 2.0, CONTROLS_Y, 27.0)?;
+             pop(ui, &self.toggle.root.cast()?, 0.8)?;
+             let playing = !self.toggle.playing;

@@ -1,0 +1,250 @@
+﻿
+    /// Reads memory use, and again soon while someone looks at it.
+    fn measure(&mut self) -> Result<()> {
+        let on = self.config.memory != Shown::Off;
+        self.state.set_ready(Kind::Memory, on);
+        if !on {
+            self.stop(Timer::Memory);
+            self.state.set_live(Kind::Memory, false);
+            return self.refresh();
+        }
+        let now = memory::now();
+        self.tight = now.part() >= if self.tight { CALM } else { HIGH };
+        match &mut self.views.memory {
+            Some(view) => view.set(&self.ui, now)?,
+            None => self.views.memory = Some(Memory::new(&self.ui, &self.main, &self.bubble, now)?),
+        }
+        let live = self.tight || self.config.memory == Shown::Bar;
+        self.state.set_live(Kind::Memory, live);
+        let open = self.state.view() == View::Expanded(Kind::Memory);
+        if open {
+            if self.beat % 4 == 0 {
+                memory::look((18.0 * self.ui.scale).ceil() as u32);
+            }
+            self.beat += 1;
+        }
+        self.start(Timer::Memory, Duration::from_secs(if open { 2 } else if live { 5 } else { 20 }));
+        self.refresh()
+    }
+
+    /// Makes way for app windows, and comes back when they are gone.
+    fn look(&mut self) -> Result<()> {
+        let wide = self.usual.max(IDLE.0);
+        // The settings window is about the island, so it stays while the user
+        // is in there, and only then.
+        let shown = self.fullscreen || self.settings.is_some() && self.windows.in_front();
+        let over = !shown
+            && match self.config.hide {
+                Hide::Off => false,
+                Hide::Apps => self.windows.covered(self.windows.on_screen(left(wide), wide, PILL)),
+                Hide::Always => true,
+            };
+        if !self.state.tuck(over) {
+            return self.called();
+        }
+        // Not from under the pointer.
+        self.state.peek(over && (self.hover || self.typing()));
+        self.refresh()
+    }
+
+    /// Shows the bar when the pointer waits on the edge of the screen.
+    fn called(&mut self) -> Result<()> {
+        // Asked for even when not needed, as it tells about clicks since then.
+        let pressed = os::clicked();
+        let zone = self.windows.on_screen(left(CALL), CALL, 1.0);
+        let on = os::pointer().is_some_and(|(x, y)| y <= 1 && (zone.left..zone.right).contains(&x));
+        if !self.edge.look(on && self.config.edge && self.gone(), pressed) {
+            return Ok(());
+        }
+        self.state.reveal();
+        self.state.peek(true);
+        self.start(Timer::Close, CALLED);
+        self.refresh()
+    }
+
+    /// Opens the settings, or closes them again.
+    fn settings(&mut self) -> Result<()> {
+        // A question must stay up until it is answered.
+        if self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            return Ok(());
+        }
+        self.stop(Timer::Open);
+        if self.state.view() == View::Expanded(Kind::Menu) {
+            self.state.close();
+            return self.refresh();
+        }
+        if self.views.menu.is_none() {
+            self.views.menu = Some(Menu::new(&self.ui, &self.main)?);
+        }
+        self.fill_menu(Page::Main, None)?;
+        self.state.open(Kind::Menu);
+        self.end_alert()
+    }
+
+    fn key(&mut self, id: usize) -> Result<()> {
+        let kind = match id {
+            1 if matches!(self.state.view(), View::Expanded(_)) => {
+                self.state.close();
+                self.state.peek(false);
+                return self.end_alert();
+            }
+            1 => {
+                self.state.reveal();
+                self.state.peek(true);
+                self.state.expand(None);
+                None
+            }
+            2 => {
+                let _ = self.player.send(media::Command::ShowNext);
+                self.views.music.as_ref().map(|_| Kind::Music)
+            }
+            _ => {
+                let _ = self.player.send(media::Command::Toggle);
+                return Ok(());
+            }
+        };
+        if let Some(kind) = kind {
+            self.state.open(kind);
+        }
+        // Closes by itself unless the pointer is on it by then.
+        self.start(Timer::Close, KEYED);
+        self.refresh()
+    }
+
+    fn notice(&mut self, notice: notices::Notice) -> Result<()> {
+        match &mut self.views.notice {
+            Some(view) => view.replace(&self.ui, notice)?,
+            None => self.views.notice = Some(Notice::new(&self.ui, &self.main, notice)?),
+        }
+        // It may be the first of the chat app, which then is connected.
+        self.fill_settings(Some(Page::Talk), None)?;
+        if self.config.visit_notice {
+            self.errand.hear(Why::Notice, Instant::now());
+        }
+        self.alert(Kind::Notice)
+    }
+
+    fn sync_ai(&mut self) {
+        let Some(view) = &self.views.ai else { return };
+        let (live, ready) = (view.live(), view.ready());
+        self.state.set_ready(Kind::Ai, ready);
+        self.state.set_live(Kind::Ai, live);
+        if live { self.start(Timer::Tidy, Duration::from_secs(5)) } else { self.stop(Timer::Tidy) }
+    }
+
+    /// Keep the card within reach until every tool has an answer.
+    fn sync_connect(&mut self) -> Result<()> {
+        if !self.pending.is_empty() {
+            if let Some(card) = &mut self.views.connect {
+                card.fill(&self.ui, &self.pending)?;
+            }
+        } else if let Some(card) = self.views.connect.take() {
+            let alert = self.state.view() == View::Expanded(Kind::Connect) && !self.state.wanted();
+            self.state.set_ready(Kind::Connect, false);
+            self.state.set_live(Kind::Connect, false);
+            card.remove(&self.main)?;
+            if alert {
+                self.stop(Timer::Alert);
+                self.next_alert()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn answer_connect(&mut self, on: bool) -> Result<()> {
+        for i in 0..ai::TOOLS.len() {
+            if self.pending.iter().any(|p| p.tool == i) {
+                self.set_tool(i, on)?;
+            }
+        }
+        if !on {
+            self.save_config();
+        }
+        self.sync_connect()?;
+        self.fill_settings(Some(Page::Ai), None)?;
+        self.refresh()
+    }
+
+    /// Ends an alert and whatever it was showing.
+    fn end_alert(&mut self) -> Result<()> {
+        self.stop(Timer::Alert);
+        self.state.alert_over();
+        if let Some(view) = &mut self.views.ai {
+            view.announce(&self.ui, None)?;
+        }
+        self.shown = None;
+        self.refresh()?;
+        self.next_alert()
+    }
+
+    /// Shows an alert that had to wait, unless it is out of date.
+    fn next_alert(&mut self) -> Result<()> {
+        if let Some(next) = self.views.status.as_mut().and_then(StatusView::next) {
+            return self.status(next);
+        }
+        while let Some(kind) = self.later.pop() {
+            let current = match kind {
+                // It comes another time.
+                Kind::Pet => false,
+                Kind::Run => self.views.runs.as_ref().is_some_and(Runs::live),
+                Kind::Connect => !self.pending.is_empty(),
+                Kind::Ai => self.views.ai.as_ref().is_some_and(Ai::has_news),
+                Kind::Update => self.updates.state.offers().is_some(),
+                _ => true,
+            };
+            if current {
+                return self.alert(kind);
+            }
+        }
+        Ok(())
+    }
+
+    fn media(
+        &mut self,
+        track: Option<media::Track>,
+        players: Vec<media::Player>,
+        favourite: Option<String>,
+        fav_ack: media::FavouriteAck,
+    ) -> Result<()> {
+        match self.fav_sync.apply_worker(&mut self.config.favourite, favourite, fav_ack) {
+            FavOutcome::Ignore => {}
+            FavOutcome::UserChanged { save, reassert_seq } => {
+                if let Some(seq) = reassert_seq {
+                    let _ = self.player.send(media::Command::SetFavourite(self.config.favourite.clone(), seq));
+                }
+                if save {
+                    self.save_config();
+                }
+            }
+        }
+        let track = track.filter(|t| !t.title.is_empty());
+        // A new cover may take a moment, so the last one stays until then.
+        let art = track.as_ref().and_then(|t| t.art.clone().or_else(|| self.cover_art.clone()));
+        if art.as_ref().map(std::sync::Arc::as_ptr) != self.cover_art.as_ref().map(std::sync::Arc::as_ptr) {
+            self.cover_art = art;
+            if self.config.match_art {
+                self.dress()?;
+            }
+        }
+        // Paused players stay reachable by hovering.
+        self.state.set_ready(Kind::Music, track.is_some());
+        self.mind.play(track.as_ref().is_some_and(|t| t.playing), Instant::now());
+        let Some(track) = track else {
+            self.state.set_live(Kind::Music, false);
+            return self.refresh();
+        };
+        let (playing, key, public) = (track.playing, lyrics_key(&track), track.public);
+        let known = self.views.music.as_ref().is_some_and(|m| lyrics_key(m.track()) == key);
+        if self.config.lyrics && track.public && !known && track.length > 0.0 && !track.artist.is_empty() {
+            lyrics::find(key, track.title.clone(), track.artist.clone(), track.length);
+        }
+        match &mut self.views.music {
+            Some(m) => m.update(&self.ui, track)?,
+            None => {
+                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone())?;
+                self.views.music = Some(m);
+                self.shown = None;
+            }
+        }
+        if let Some(m) = &mut self.views.music {
+            if !known && !(self.config.lyrics && public) {

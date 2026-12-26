@@ -1,0 +1,250 @@
+﻿        x >= self.drawn.0 && x <= self.end() && y <= self.drawn.2
+    }
+
+    /// Right end of the island, without the gear beside it.
+    fn end(&self) -> f32 {
+        self.drawn.1 - if self.geared { GAP + PILL } else { 0.0 }
+    }
+
+    fn on_gear(&self, x: f32, y: f32) -> bool {
+        let x = x + self.start_x;
+        let y = y - self.below();
+        self.geared && x > self.end() + GAP / 2.0 && x <= self.drawn.1 + 2.0 && (0.0..=PILL + 4.0).contains(&y)
+    }
+
+    /// Turns the gear a little while the pointer is on it.
+    fn light(&mut self, on: bool) -> Result<()> {
+        if self.lit == on {
+            return Ok(());
+        }
+        self.lit = on;
+        self.ui.spring(&self.gear.visual, "RotationAngleInDegrees", if on { 45.0 } else { 0.0 })
+    }
+
+    fn left_island(&mut self) -> Result<()> {
+        if let Some(menu) = &mut self.views.menu {
+            menu.unhover(&self.ui)?;
+        }
+        self.hover = false;
+        self.petted = false;
+        self.light(false)?;
+        if self.press.is_none() {
+            self.relax(0.0)?;
+        }
+        self.stop(Timer::Open);
+        self.start(Timer::Close, CLOSE);
+        self.refresh()
+    }
+
+    fn up(&mut self, x: f32, y: f32) -> Result<()> {
+        let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
+        self.offer(Pointer::Up, x, y)?;
+        // Of whichever view, as another one may be on show by now.
+        for kind in [Kind::Music, Kind::Ai, Kind::Focus, Kind::Todo, Kind::Call, Kind::Plugin] {
+            if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
+                bead.let_go(&self.ui)?;
+            }
+        }
+        let tapped = self.pressed && !self.spent;
+        self.pressed = false;
+        if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            // That was the last question.
+            self.press = None;
+            return self.asked();
+        }
+        if let Some(on) = self.views.connect.as_mut().and_then(Connect::take) {
+            return self.answer_connect(on);
+        }
+        if self.press.take().is_some() && self.pull.busy() {
+            let (speed, free) = (self.pull.speed(), self.state.can_swipe());
+            return match self.pull.drop(Instant::now()) {
+                Some(step) if step == Step::Up || free => self.step(step, speed),
+                _ => self.relax(speed),
+            };
+        }
+        if tapped && !matches!(self.state.view(), View::Expanded(_)) {
+            return self.open_now();
+        }
+        if tapped {
+            let kind = match self.state.view() {
+                View::Expanded(Kind::Connect) => return Ok(()),
+                View::Expanded(kind) => Some(kind),
+                _ => self.under(x),
+            };
+            if let Some(a) = kind.and_then(|k| self.views.get(k)) {
+                a.open();
+                return self.end_alert();
+            }
+        }
+        self.refresh()
+    }
+
+    /// Opens what is under the pointer.
+    fn open_now(&mut self) -> Result<()> {
+        self.stop(Timer::Open);
+        if self.state.view() == View::Hidden {
+            self.state.reveal();
+        }
+        // Hovering a preview opens the whole reply.
+        if self.state.view() == View::Expanded(Kind::Ai) {
+            if let Some(view) = &mut self.views.ai {
+                if view.read_news(&self.ui)? {
+                    self.stop(Timer::Alert);
+                    self.state.adopt();
+                    self.shown = None;
+                    return self.refresh();
+                }
+            }
+        }
+        let under = self.cursor().and_then(|x| self.under(x));
+        self.state.expand(under);
+        self.refresh()
+    }
+
+    fn timer(&mut self, id: usize) -> Result<()> {
+        if id == Timer::Trim as usize {
+            self.stop(Timer::Trim);
+            (self.trimming, self.trimmed) = (false, Instant::now());
+            // All of it is dealt with now.
+            self.ui.gpu.drew();
+            // Settings are rarely open, so they keep nothing in memory.
+            if self.state.view() != View::Expanded(Kind::Menu) {
+                if let Some(menu) = self.views.menu.take() {
+                    menu.remove(&self.main)?;
+                }
+            }
+            if self.state.view() != View::Expanded(Kind::Pet) {
+                if let Some(visit) = self.views.visit.take() {
+                    visit.remove(&self.main)?;
+                }
+            }
+            if let Some(m) = &mut self.views.music {
+                m.trim()?;
+            }
+            if self.drawn.2 + SPARE <= CANVAS.1 && self.windows.room > CANVAS.1 {
+                self.make_room(CANVAS.1)?;
+            }
+            if let Some(view) = &mut self.views.status {
+                view.rest()?;
+            }
+            self.ui.gpu.trim();
+            self.save_memory();
+        } else if id == Timer::Tick as usize {
+            self.stop(Timer::Tick);
+            if let Some(m) = &mut self.views.music {
+                let before = m.size(Form::Expanded);
+                m.tick(&self.ui)?;
+                if m.size(Form::Expanded) != before {
+                    return self.refresh();
+                }
+            }
+            self.follow_music();
+        } else if id == Timer::Rest as usize {
+            self.stop(Timer::Rest);
+            // Keep it while the user is looking at it.
+            if self.state.view() == View::Expanded(Kind::Music) {
+                self.start(Timer::Rest, REST);
+            } else {
+                self.state.set_live(Kind::Music, false);
+                self.rest(true);
+                self.refresh()?;
+            }
+        } else if id == Timer::Cross as usize {
+            self.stop(Timer::Cross);
+            if let Some(view) = &mut self.views.todo {
+                if view.finish(&self.ui)? {
+                    self.refresh()?;
+                }
+            }
+        } else if id == Timer::Open as usize {
+            self.open_now()?;
+        } else if id == Timer::Close as usize {
+            // A slider being dragged keeps the island open.
+            if !self.pressed && !self.hover && !self.typing() {
+                self.stop(Timer::Close);
+                self.parked = os::pointer();
+                self.state.close();
+                self.state.peek(false);
+                self.refresh()?;
+                self.next_alert()?;
+            }
+        } else if id == Timer::Quiet as usize {
+            self.stop(Timer::Quiet);
+            if self.press.is_none() && self.pull.pulling() {
+                let speed = self.pull.speed();
+                self.pull = Pull::default();
+                self.relax(speed)?;
+            }
+        } else if id == Timer::Look as usize {
+            // Drawing takes about 4 MB that stay until they are handed back.
+            // Something that changes every second must not put it off forever, nor
+            // have it done all the time.
+            if !matches!(self.state.view(), View::Expanded(_)) && !self.trimming && self.ui.gpu.drew() {
+                let often = self.trimmed.elapsed() < Duration::from_secs(12);
+                self.start(Timer::Trim, Duration::from_secs(if often { 10 } else { 3 }));
+                self.trimming = true;
+            }
+            self.look()?;
+        } else if id == Timer::Clock as usize {
+            self.clock();
+            self.refresh()?;
+        } else if id == Timer::Memory as usize {
+            self.measure()?;
+        } else if id == Timer::Pet as usize {
+            self.follow_pet()?;
+        } else if id == Timer::Visit as usize {
+            if self.welcome() { self.visit(Why::Passing)? } else { self.start(Timer::Visit, LATER) }
+        } else if id == Timer::Second as usize {
+            self.second()?;
+        } else if id == Timer::Talk as usize {
+            self.stop(Timer::Talk);
+            self.quieten()?;
+        } else if id == Timer::Mode as usize {
+            self.stop(Timer::Mode);
+            if let Some(change) = self.held.take() {
+                self.status(Status::Power(change))?;
+            }
+        } else if id == Timer::Asks as usize {
+            self.asked()?;
+        } else if id == Timer::Desks as usize {
+            self.desks()?;
+        } else if id == Timer::Alert as usize {
+            // While being read or waiting for an answer, look again shortly.
+            if self.hover || self.typing() || self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+                if self.hover {
+                    self.errand.forget();
+                }
+                self.start(Timer::Alert, Duration::from_secs(1));
+            } else {
+                self.end_alert()?;
+                self.follow_up()?;
+            }
+        } else if id == Timer::Tidy as usize || id == Timer::Minute as usize {
+            if let Some(view) = &mut self.views.ai {
+                view.expire(&self.ui)?;
+            }
+            self.sync_ai();
+            if let Some(view) = &mut self.views.todo {
+                view.roll(&self.ui)?;
+            }
+            self.battery = power::read().map(power::Reading::level);
+            self.refresh()?;
+            if id == Timer::Minute as usize {
+                self.look_for_updates()?;
+                self.save_memory();
+            }
+        }
+        Ok(())
+    }
+
+    /// Not while something is open, which is about to be used.
+    fn save_memory(&self) {
+        if !matches!(self.state.view(), View::Expanded(_)) {
+            crate::thrift::rest();
+        }
+    }
+
+    fn alert(&mut self, kind: Kind) -> Result<()> {
+        // A permission request matters more and must stay up. Nothing else
+        // may replace what the user has the pointer on.
+        let asks = self.views.ai.as_ref().is_some_and(|a| a.asking() || a.has_asks());

@@ -1,0 +1,250 @@
+﻿            // The user's own picture has to be opened again afterwards.
+            self.loaded = None;
+        }
+        // Much is drawn only once, so a change of ink or icons paints it again.
+        // As above, with no white island under a camera.
+        let paper = saved.paper() && self.windows.camera().is_none() && worn.is_none();
+        let inked = self.dressed && (paper, saved.ribbon, saved.angel) != (on_paper(), cute(), angel());
+        set_paper(paper);
+        set_cute(saved.ribbon);
+        set_angel(saved.angel);
+        set_accent(if worn.is_some() { theme.line } else { saved.line });
+        // This one is only read when something is drawn.
+        set_busy(theme.tree || theme.back == Back::Picture);
+        let glass = theme.back == Back::Glass;
+        // Glass must not see itself where it looks at the whole screen.
+        self.windows.private(self.config.private || (glass && behind::hides()));
+        if glass && self.behind.is_none() {
+            self.behind = Some(behind::Behind::start(Pane::Island));
+        }
+        let loaded = self.loaded.as_ref().map(|l| l.0.clone());
+        if let Some(art) = theme.art().filter(|art| worn.is_none() && loaded.as_ref() != Some(art)) {
+            picture::open(art);
+        }
+        let under = match (theme.back, &self.loaded) {
+            _ if worn.is_some() => Under::Picture(&self.picture, 1.0),
+            (Back::Glass, _) => Under::Screen(&self.screen),
+            (Back::Picture, Some((_, aspect))) => Under::Picture(&self.picture, *aspect),
+            _ => Under::Nothing,
+        };
+        self.main.dress(&self.ui, &theme, self.config.notch, under)?;
+        // Too small for decorations.
+        self.bubble.dress(&self.ui, &Theme { snow: false, tree: false, ribbon: false, angel: false, ..theme }, false, under)?;
+        if let Some(size) = self.seen.as_ref().map(|s| s.real) {
+            self.main.seen(size)?;
+            self.bubble.seen(size)?;
+        }
+        self.glaze()?;
+        if inked {
+            // The Ribbon theme has a font of its own.
+            self.set_font()?;
+            self.repaint()?;
+        }
+        self.watch();
+        Ok(())
+    }
+
+    /// Shows what was seen of the screen through the glass. Windows would blur
+    /// it again for every frame, so there it is done here, once.
+    pub(super) fn glaze(&mut self) -> Result<()> {
+        let theme = self.shown_theme();
+        let Some(shot) = self.seen.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
+        let show = |pixels: &[u8]| self.screen.SetSurface(&self.ui.gpu.picture(pixels, shot.size)?);
+        #[cfg(not(windows))]
+        return show(&shot.pixels);
+        #[cfg(windows)]
+        {
+            let per = |real: u32, size: u32| real as f32 / size.max(1) as f32;
+            let per = (per(shot.real.0, shot.size.0), per(shot.real.1, shot.size.1));
+            let blur = theme.blur as f32 * self.ui.scale / per.0;
+            let soft = |much| lens::soften(&shot.pixels, shot.size, blur * much, theme.vivid as f32 / 100.0);
+            show(&soft(1.0))?;
+            self.pane = Some(lens::Pane { pixels: soft(lens::RIM), size: shot.size, per });
+            self.polish(true)
+        }
+    }
+
+    /// Draws the edges of the glass, if they changed or `fresh` says that what is
+    /// behind them did.
+    #[cfg(windows)]
+    pub(super) fn polish(&mut self, fresh: bool) -> Result<()> {
+        let theme = self.shown_theme();
+        let Some(pane) = self.pane.as_ref().filter(|_| theme.back == Back::Glass) else { return Ok(()) };
+        self.main.polish(&self.ui, pane, &theme, fresh)?;
+        self.bubble.polish(&self.ui, pane, &theme, fresh)
+    }
+
+    /// The theme's rounded font where the system has it, or else the chosen one.
+    fn set_font(&mut self) -> Result<()> {
+        self.ui.text = Text::new(font(&self.config))?;
+        Ok(())
+    }
+
+    /// Draws again all that was drawn in other words, ink, icons or font. What
+    /// the island holds stays.
+    fn repaint(&mut self) -> Result<()> {
+        self.ui.repaint_kept()?;
+        for view in self.views.all() {
+            view.repaint(&self.ui)?;
+        }
+        // The card that asks to connect is filled with what it asks about.
+        self.sync_connect()?;
+        self.extras.stale();
+        self.extras_right.stale();
+        // The divider of a split card is drawn when its height changes.
+        self.ruled = 0.0;
+        self.shown = None;
+        self.refresh()
+    }
+
+    /// Looks at the screen only while glass is on it.
+    pub(super) fn watch(&self) {
+        let Some(behind) = &self.behind else { return };
+        let seen = self.shown_theme().back == Back::Glass && self.drawn.2 > 0.0 && !self.unseen();
+        // A little more than the island, for springs that overshoot.
+        behind.watch(seen.then(|| self.windows.on_screen(0.0, CANVAS.0, self.drawn.2 + 24.0)));
+    }
+
+    /// The user chose a picture for the icon on the bar.
+    pub(super) fn icon_chosen(&mut self, chosen: std::result::Result<String, String>) -> Result<()> {
+        let trouble = match chosen {
+            Ok(path) => {
+                let old = std::mem::replace(&mut self.config.bar_icon, path);
+                if old != self.config.bar_icon {
+                    picture::forget_icon(&old);
+                }
+                self.save_config();
+                // Also when a file of the same name took its place.
+                self.load_icon();
+                self.refresh()?;
+                None
+            }
+            Err(trouble) => Some(trouble),
+        };
+        self.fill_settings(Some(Page::Bar), trouble)
+    }
+
+    /// An image was imported (or failed to import) for the custom theme editor draft.
+    pub(super) fn custom_image_chosen(&mut self, chosen: std::result::Result<String, String>) -> Result<()> {
+        self.custom_store.live = crate::custom::lent_image(&self.config.theme);
+        // The editor may have been left while the file was being chosen.
+        if self.studio_draft.is_none() {
+            if let Ok(filename) = &chosen {
+                self.custom_store.remove_image_if_unused(filename);
+            }
+            return Ok(());
+        }
+        let trouble = match chosen {
+            Ok(filename) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    if let Some((pixels, _)) = self.custom_store.image_path(&filename).and_then(|p| picture::custom_source(&p)) {
+                        (draft.tint, draft.line) = crate::custom::colours(&pixels);
+                        self.studio_shades = [crate::theme::to_hsv(draft.tint), crate::theme::to_hsv(draft.line)];
+                    }
+                    draft.image = Some(filename);
+                    draft.back = Back::Picture;
+                    draft.spot = crate::theme::Spot::default();
+                }
+                self.custom_trouble = None;
+                None
+            }
+            Err(err) => {
+                self.custom_trouble = Some(err.clone());
+                Some(err)
+            }
+        };
+        self.dress()?;
+        self.fill_settings(Some(Page::Editor), trouble)
+    }
+
+    /// A shared theme was read, or could not be.
+    pub(super) fn custom_imported(&mut self, got: std::result::Result<CustomTheme, String>) -> Result<()> {
+        let added = got.and_then(|mut theme| {
+            theme.name = self.custom_store.unused_name(&theme.name);
+            let name = theme.name.clone();
+            self.custom_store.upsert(theme).map(|_| name)
+        });
+        self.custom_trouble = Some(match added {
+            Ok(name) => fill(tr("Imported {name}"), &[("name", &name)]),
+            Err(e) => e,
+        });
+        self.fill_settings(Some(Page::Studio), None)
+    }
+
+    /// A picture was read, or could not be.
+    pub(super) fn pictured(&mut self, got: std::result::Result<Picture, String>) -> Result<()> {
+        let picture = match got {
+            Ok(picture) => picture,
+            Err(trouble) => return self.fill_settings(Some(Page::Extras), Some(trouble)),
+        };
+        let theme = &mut self.config.theme;
+        if let (Some(slot), Art::File(path)) = (picture.chosen, &picture.art) {
+            if let Some(old) = theme.pictures[slot].replace(path.clone()).filter(|old| old != path) {
+                picture::forget(&old, slot);
+            }
+            theme.centre(slot);
+            if theme.slot() == slot {
+                self.config.active_custom = None;
+            }
+            if theme.slot() == slot && theme.back != Back::Picture {
+                theme.apply(PRESETS.iter().position(|p| p.back == Back::Picture).unwrap_or(0));
+                self.shades = theme.shades();
+            }
+            self.save_config();
+        }
+        // The theme may be another one by now.
+        if self.shown_theme().art().as_ref() == Some(&picture.art) {
+            self.picture.SetSurface(&self.ui.gpu.picture(&picture.pixels, picture.size)?)?;
+            let aspect = picture.size.1 as f32 / picture.size.0.max(1) as f32;
+            self.loaded = Some((picture.art, aspect));
+        }
+        self.dress()?;
+        self.fill_settings(None, None)
+    }
+
+    pub(super) fn set_keys(&mut self) {
+        keys::clear(self.windows.input, self.config.keys.len());
+        self.taken = if self.config.shortcuts { keys::set(self.windows.input, &self.config.keys) } else { vec![] };
+    }
+
+    /// Passes something on to the window, and does what it asks for.
+    pub(super) fn adjust(&mut self, f: impl FnOnce(&mut Settings, &Ui) -> Result<Option<Pick>>) -> Result<()> {
+        let Some(settings) = &mut self.settings else { return Ok(()) };
+        match f(settings, &self.ui)? {
+            Some(pick) => self.picked(pick, true),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Moves one part of a colour. Black and grey have no hue to show, so they get
+/// some light and richness first.
+fn recolour((h, s, v): (f32, f32, f32), what: Slide, to: f32) -> (f32, f32, f32) {
+    let lit = if v < 0.04 { 0.22 } else { v };
+    match what {
+        Slide::Hue => (to.min(0.999), if s < 0.08 { 0.7 } else { s }, lit),
+        Slide::Rich => (h, to, lit),
+        _ => (h, s, to * LIGHT),
+    }
+}
+
+/// Whether the corner size changes anything about this shape.
+fn sized(corner: Corner) -> bool {
+    !matches!(corner, Corner::Sharp | Corner::Hex | Corner::Bracket)
+}
+
+fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2], what: Slide, to: u32) {
+    let part = to as f32 / 100.0;
+    match what {
+        Slide::Cover => draft.cover = to.clamp(COVER.0, COVER.1),
+        Slide::Blur => draft.blur = to.clamp(BLUR.0, BLUR.1),
+        Slide::Vivid => draft.vivid = to.clamp(VIVID.0, VIVID.1),
+        Slide::Edge => draft.edge = to.min(100),
+        Slide::Shine => draft.shine = to.min(100),
+        Slide::Round => draft.round = to.clamp(ROUND.0, ROUND.1),
+        Slide::Pen => draft.pen = to.clamp(PEN.0, PEN.1),
+        Slide::Zoom => draft.spot.zoom = to.clamp(ZOOM.0, ZOOM.1),
+        Slide::Across => draft.spot.across = to.min(100),
+        Slide::Down => draft.spot.down = to.min(100),
+        Slide::Hue | Slide::Rich | Slide::Light => {
+            let shade = &mut shades[0];

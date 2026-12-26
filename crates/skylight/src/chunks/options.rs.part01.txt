@@ -1,0 +1,250 @@
+﻿//! What the settings offer, in the quick menu and in the window, and what
+//! happens when something is changed.
+
+use super::*;
+use crate::guide::Step;
+use crate::island::pet::Why;
+use crate::i18n::{Lang, fill, tr, tr_ctx};
+#[cfg(windows)]
+use crate::lens;
+use crate::settings::Item;
+use crate::sources::bluetooth;
+use crate::sources::voice::BACK;
+use crate::sources::picture::{self, Picture};
+use crate::custom::CustomTheme;
+use crate::theme::{set_accent, set_busy, angel, cute, set_angel, set_cute, on_paper, set_paper, from_hsv, to_hsv, Spot, Art, Back, Corner, BLUR, COVER, LIGHT, PEN, PRESETS, ROUND, VIVID, ZOOM, Theme};
+use crate::render::text::Text;
+use crate::shape::Under;
+use crate::views::menu::{CustomFlag, End, Named, Pick, Row, Slide, Which};
+use crate::{autostart, keys};
+use skylight_model::{Buds, Thing, Tone};
+use crate::config::discord_id;
+
+use os::{FONTS, LIKE_SYSTEM, STARTUP, UNANIMATED};
+
+const BUDS: [Buds; 3] = [Buds::Stem, Buds::Round, Buds::Hook];
+
+/// What is said of a chat app, whether that is good, and the button beside it.
+type Doing = (&'static str, Option<bool>, guide::Button);
+
+const CORNERS: [Corner; 7] = [
+    Corner::Round,
+    Corner::Cut,
+    Corner::Slash,
+    Corner::Backslash,
+    Corner::Sharp,
+    Corner::Hex,
+    Corner::Bracket,
+];
+const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
+const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
+const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
+const LANGS: [Lang; 4] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish];
+const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
+
+fn switch(label: &str, on: bool, pick: Pick) -> Row {
+    Row::new(label, End::Switch(on), pick)
+}
+
+/// Melts a cover into soft patches of its colours.
+fn soften(pixels: &[u8], side: u32) -> Vec<u8> {
+    let side = side as usize;
+    let reach = (side / 7).max(1);
+    let mut from = pixels.to_vec();
+    // Three passes across and three down look close to a true blur.
+    for pass in 0..6 {
+        let mut to = vec![0; from.len()];
+        for line in 0..side {
+            let at = |i: usize| 4 * if pass % 2 == 0 { line * side + i } else { i * side + line };
+            for i in 0..side {
+                let span = i.saturating_sub(reach)..(i + reach + 1).min(side);
+                for part in 0..4 {
+                    let sum: usize = span.clone().map(|j| from[at(j) + part] as usize).sum();
+                    to[at(i) + part] = (sum / span.len()) as u8;
+                }
+            }
+        }
+        from = to;
+    }
+    from
+}
+
+/// Offered for the icon on the bar.
+const EMOJI: [&str; 6] = ["\u{1f338}", "\u{2b50}", "\u{1f525}", "\u{1f319}", "\u{1f431}", "\u{1f340}"];
+
+/// Copied text that is short enough to be an icon.
+fn short(text: &str) -> Option<String> {
+    let text = text.trim();
+    let fits = (1..=16).contains(&text.chars().count()) && !text.contains(|c: char| c.is_control() || c.is_whitespace());
+    // A path would be taken for a picture.
+    (fits && !std::path::Path::new(text).is_absolute()).then(|| text.into())
+}
+
+/// Brings up the chat app, where the question appears.
+fn show_chat() {
+    let all = sources::calls::running();
+    let pids: Vec<u32> = all.into_iter().filter(|p| sources::voice::is(&p.1)).map(|p| p.0).collect();
+    launch::focus_process(&pids);
+}
+
+/// Where one app is set up on the developer site.
+fn app_page(id: &str) -> String {
+    format!("{}/{id}/oauth2", sources::voice::DEVELOPERS)
+}
+
+/// The Calls page: the switch and the chat apps, or one step of a guide.
+/// `messages` is how the app for those is doing, if the system lets it.
+fn talk_items(
+    calls: bool, own: bool, stage: &Stage, step: Option<Step>, gone: bool, warn: Option<String>, messages: Option<Doing>,
+) -> Vec<Item> {
+    if let Some(step) = step.filter(|s| s.messages() || *stage != Stage::On) {
+        return vec![Item::Guide(Box::new(guide::shown(step, gone, stage, warn)))];
+    }
+    let chat = sources::voice::name();
+    let (note, button) = stage.say();
+    let note = match stage {
+        Stage::Offer => tr("Not connected. Needs its desktop app, not the browser").into(),
+        Stage::On => tr("Connected. The island shows who is talking").into(),
+        _ => note,
+    };
+    let good = match stage {
+        Stage::On => Some(true),
+        Stage::Trouble(_) => Some(false),
+        _ => None,
+    };
+    let mut items = vec![
+        Item::Head(""),
+        Item::Row(switch(tr("Show calls"), calls, Pick::Calls).note(tr("Time, mute and volume while the microphone is used").into())),
+        Item::Head(tr("Who is talking")),
+        Item::Link { label: chat.clone(), note, good, button },
+    ];
+    if own {
+        let remove = Row::new(&fill(tr("Your own {chat} app"), &[("chat", &chat)]), End::Word(tr("Remove")), Pick::RemoveApp);
+        items.push(Item::Row(remove.note(tr("Goes back to the one that comes with Skylight").into())));
+    }
+    if *stage != Stage::On {
+        let how = Row::new(&fill(tr("{chat} does not let you in?"), &[("chat", &chat)]), End::More, Pick::Guide(Step::Make));
+        items.push(Item::Row(how.note(tr("Four steps show how. Free, once, and takes a few minutes").into())));
+    }
+    if let Some((note, good, button)) = messages {
+        items.push(Item::Head(tr("Who wrote to you")));
+        items.push(Item::Link { label: notices::CHAT.into(), note: note.into(), good, button });
+    }
+    items
+}
+
+impl App {
+    fn tool_on(&self, i: usize) -> bool {
+        if self.pending.iter().any(|p| p.tool == i) {
+            return false;
+        }
+        if i == 1 { self.config.logged } else { connect::connected(i) }
+    }
+
+    /// A choice on the card or in either settings page.
+    pub(super) fn set_tool(&mut self, i: usize, on: bool) -> Result<Option<String>> {
+        let write = || connect::set(i, on, self.config.commands);
+        if let Some(why) = connect::change(&mut self.pending, i, on, write) {
+            return Ok(Some(why));
+        }
+        self.disconnect_trouble[i] = None;
+        match i {
+            0 => self.config.hooked = on,
+            1 => self.config.logged = on,
+            _ => self.config.agent = on,
+        }
+        if i == 0 {
+            ai::recall();
+        }
+        ai::follow(self.config.logged);
+        if let Some(view) = self.views.ai.as_mut().filter(|_| !on) {
+            view.disconnect(&self.ui, i)?;
+            self.sync_ai();
+        }
+        Ok(None)
+    }
+
+    /// Rows that are the same in the menu and in the window.
+    fn rows(&self, page: Page, trouble: Option<String>) -> Vec<Row> {
+        let c = &self.config;
+        match page {
+            Page::Music => {
+                let mut rows = vec![
+                    switch(tr("Synced lyrics"), c.lyrics, Pick::Lyrics).note(tr("Sends title and artist to a lyrics service").into()),
+                ];
+                // A split card has its own place for them.
+                if c.lyrics && !self.split() {
+                    let row = switch(tr("Lyrics beside the player"), c.lyrics_beside, Pick::LyricsBeside);
+                    rows.push(row.note(tr("Off, the full lyrics open over it").into()));
+                }
+                rows.push(switch(tr("Pause during focus breaks"), c.quiet_break, Pick::Hush));
+                rows
+            }
+            Page::Ai => {
+                let mut rows = vec![];
+                for (i, tool) in ai::TOOLS.into_iter().enumerate() {
+                    let (found, on) = (connect::available(i), self.tool_on(i));
+                    let heard = self.views.ai.as_ref().is_some_and(|v| v.heard(i));
+                    let note = match (found, on, heard) {
+                        (false, ..) => if cfg!(target_os = "macos") { tr("Not found on this Mac") } else { tr("Not found on this PC") },
+                        (_, false, _) => tr_ctx("Off", "ai"),
+                        // Switched on in the file, which never adds a hook.
+                        (_, true, _) if i == 1 && !connect::connected(1) => tr("On. To answer it here, turn it off and on again"),
+                        // It runs nothing of others until the user agrees.
+                        (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Skylight"),
+                        (_, true, false) if i == 2 => tr("On. Appears after your next message"),
+                        (_, true, false) => tr("On. Appears after your next message in a terminal"),
+                        (_, true, true) => tr_ctx("On", "ai"),
+                    };
+                    let note = ai_row_note(
+                        trouble.as_deref(),
+                        self.disconnect_trouble[i].as_deref(),
+                        &ai::name(tool),
+                        note,
+                    );
+                    let mut row = switch(&ai::name(tool), found && on, Pick::Tool(i)).note(note);
+                    row.pick = row.pick.filter(|_| found);
+                    rows.push(row);
+                    if i == 2 && found && on {
+                        let label = fill(tr("Approve {} commands here"), &[("", &ai::name(tool))]);
+                        let note = tr("Asks before every one, even those it runs by itself");
+                        rows.push(switch(&label, c.commands, Pick::Commands).note(note.into()));
+                    }
+                }
+                rows.push(switch(tr("Show AI usage"), c.usage, Pick::Usage).note(tr("Finished work and requests still appear").into()));
+                if c.usage {
+                    rows.push(switch(tr("Show usage as numbers"), c.numbers, Pick::Numbers));
+                }
+                rows.push(switch(tr("Show replies"), c.replies, Pick::Replies));
+                rows
+            }
+            Page::System => {
+                let apps = self.notices.choices();
+                let mut rows = vec![];
+                for (app, on) in apps {
+                    let row = Row::new(&app, End::Switch(on), Pick::App(app.clone()));
+                    if !notices::chat(&app) {
+                        rows.push(row);
+                        continue;
+                    }
+                    let note = match (on, cfg!(windows)) {
+                        (true, true) => tr("Needs \u{201c}Use Windows notifications\u{201d} on in its own settings"),
+                        _ => tr("Shows who wrote, never what they wrote"),
+                    };
+                    rows.push(row.note(note.into()));
+                    #[cfg(windows)]
+                    if on {
+                        let hide = Row::new(&fill(tr("Hide the {app} pop-up"), &[("app", &app)]), End::More, Pick::Popups);
+                        rows.push(hide.note(fill(tr("Click {app} there, then turn off notification banners"), &[("app", &app)])));
+                    }
+                }
+                if rows.is_empty() {
+                    let label = if cfg!(target_os = "macos") {
+                        tr("macOS keeps them to itself").into()
+                    } else {
+                        tr("Apps appear here after they notify you").into()
+                    };
+                    rows.push(Row { label, note: String::new(), end: End::Nothing, pick: None });
+                }
+                rows
+            }

@@ -209,11 +209,11 @@ mod tests {
 
     #[test]
     fn a_release_is_known_by_its_address() {
-        assert_eq!(tagged("https://github.com/COPPSARY/skylight/releases/tag/v0.8.2"), Some(v("0.8.2")));
-        for odd in ["https://github.com/login", "https://github.com/COPPSARY/skylight/releases", ""] {
+        assert_eq!(tagged("https://github.com/ymoustai/skylight-v0.4/releases/tag/v0.8.2"), Some(v("0.8.2")));
+        for odd in ["https://github.com/login", "https://github.com/ymoustai/skylight-v0.4/releases", ""] {
             assert_eq!(tagged(odd), None);
         }
-        assert_eq!(path("/latest"), "/COPPSARY/skylight/releases/latest");
+        assert_eq!(path("/latest"), "/ymoustai/skylight-v0.4/releases/latest");
     }
 
     #[test]

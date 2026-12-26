@@ -1,0 +1,250 @@
+﻿//! Ties state, views and windows together on the UI thread.
+
+use crate::config::{Config, Hide, Memory as Shown, Motion};
+use crate::guide::{self, Stage};
+use crate::island::pet::{Errand, Mind, Why};
+use crate::island::pull::{self, Bend, Pull, Step};
+use crate::island::state::{Edge, Kind, State, View};
+use crate::settings::Settings;
+use crate::shape::Shape;
+use crate::sources::levels::Levels;
+use crate::sources::voice::Trouble;
+use crate::sources::{self, ai, behind, lyrics, media, memory, notices, plugins, power, store, Event, Pane};
+use crate::render::icons;
+use crate::ui::{Layer, Ui};
+use crate::views::parts::icon;
+use crate::views::ai::Ai;
+use crate::views::call::{self, Call};
+use crate::views::connect::Connect;
+use crate::views::focus::{Change, Focus};
+use crate::views::memory::{Memory, CALM, HIGH};
+use crate::views::menu::{Menu, Page};
+use crate::views::music::Music;
+use crate::views::notice::{Notice, ICON};
+use crate::views::pet::{self, Pet};
+use crate::views::plugin::Plugins;
+use crate::views::run::Runs;
+use crate::views::status::{Status, StatusView};
+use crate::views::todo::Todo;
+use crate::views::extras::{self, Extras, Part};
+use crate::views::visit::{self, Visit};
+use crate::views::voice::Voice;
+use crate::views::{left, Activity, Camera, Column, Form, Pointer, EXPANDED_WIDTH, PILL, SONG_WIDTH};
+use crate::window::{self, Windows, CANVAS};
+use crate::{connect, launch};
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+use windows::core::Result;
+use windows::UI::Composition::{CompositionStretch, CompositionSurfaceBrush};
+
+#[path = "options.rs"]
+mod options;
+#[path = "updates.rs"]
+mod updates;
+// A Mac offers the calls of Windows, so it runs the same file.
+#[cfg_attr(any(windows, target_os = "macos"), path = "windows/app.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/app.rs")]
+mod os;
+
+/// Argument that lets a new process wait for the old one.
+pub const AGAIN: &str = "--again";
+/// And the one that has it show the settings, where the user was.
+const SHOW: &str = "--settings";
+const IDLE: (f32, f32) = (126.0, PILL);
+const GAP: f32 = 8.0;
+/// Canvas below the island, for springs that overshoot.
+const SPARE: f32 = 40.0;
+/// Pause before opening, so passing over does not count.
+const OPEN: Duration = Duration::from_millis(110);
+/// Pause before closing, so slipping off the edge does not count.
+const CLOSE: Duration = Duration::from_millis(300);
+/// Paused music leaves the island after this long.
+const REST: Duration = Duration::from_secs(90);
+/// How long a shortcut keeps the island open.
+const KEYED: Duration = Duration::from_secs(6);
+const ALERT: Duration = Duration::from_secs(5);
+/// A new version is worth a longer look, as it has a question.
+const OFFER: Duration = Duration::from_secs(10);
+const CONNECT: Duration = Duration::from_secs(30);
+/// Chargers and headsets say less.
+const BRIEF: Duration = Duration::from_millis(3600);
+/// Seconds until the pet comes by again, for each minute the user chose. They
+/// take turns, so that it stays a surprise. When it would be in the way it tries
+/// again a little later.
+const VISITS: [u64; 4] = [54, 72, 60, 48];
+const LATER: Duration = Duration::from_secs(5 * 60);
+/// How long a crossed out task stays to be seen.
+const CROSSED: Duration = Duration::from_millis(700);
+/// Called back over an app window, it opens only after this long.
+const LINGER: Duration = Duration::from_millis(550);
+const LOOK: Duration = Duration::from_millis(250);
+/// Height of a bar split round a camera: the camera's, unless that is too low
+/// for the artwork.
+fn row(camera: f32) -> f32 {
+    camera.max(28.0)
+}
+/// What was last laid out: the view, the widths of the bar's parts, the camera,
+/// whether the bar is split round it and the card that opened from it.
+type Laid = (View, (f32, f32), Ends, Option<Camera>, bool, Option<Opened>);
+/// Where the user's own things start on the canvas, left and right.
+type Ends = (Option<f32>, Option<f32>);
+/// Least width of one side of the card that opens from a split bar.
+const SIDE: f32 = 310.0;
+/// Length of each side of the short split bar, with one thing on it, and with
+/// two.
+const WING_ALONE: f32 = 44.0;
+const WING: f32 = 72.0;
+/// Air above and below the line between its two sides.
+const SEAM_GAP: f32 = 14.0;
+/// Corners of a bar beside a camera, like the camera's own.
+const NOTCH_ROUND: f32 = 12.0;
+/// Enough when nothing waits on the answer.
+#[cfg(target_os = "macos")]
+const GLANCE: Duration = Duration::from_secs(3);
+/// How long it stays when called without the pointer reaching it.
+const CALLED: Duration = Duration::from_millis(1500);
+/// Part of the top edge that calls the island.
+const CALL: f32 = 200.0;
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum Timer {
+    Open = 1,
+    Close,
+    Alert,
+    Trim,
+    /// Clock and lyrics while music is open.
+    Tick,
+    /// Music paused for a while.
+    Rest,
+    /// Clears finished AI sessions.
+    Tidy,
+    /// Watches questions waiting for an answer.
+    Asks,
+    /// Watches a finished session that waits for a reply.
+    Desks,
+    /// Someone in the call stopped talking.
+    Talk,
+    /// Builds and the focus timer.
+    Second,
+    /// Keeps limits and their age honest while nothing happens.
+    Minute,
+    /// The fingers left the touchpad.
+    Quiet,
+    /// Looks for app windows in the way.
+    Look,
+    /// Reads memory use.
+    Memory,
+    /// The next minute, for the time and date on the bar.
+    Clock,
+    /// A task of the to-do is being crossed out.
+    Cross,
+    /// The power mode changed, and an app may tell of that too.
+    Mode,
+    /// The pet's mood changes, or its nap ends.
+    Pet,
+    /// The pet comes by in a card of its own.
+    Visit,
+}
+
+pub struct App {
+    config_watch: Option<crate::config::ConfigWatch>,
+    ui: Ui,
+    windows: Windows,
+    main: Shape,
+    bubble: Shape,
+    views: Views,
+    state: State,
+    shown: Option<Laid>,
+    /// The card open below a split bar.
+    opened: Option<Opened>,
+    /// The camera housing the island hangs from, showing its bar below.
+    camera: Option<Camera>,
+    /// How often it looks around now.
+    #[cfg(target_os = "macos")]
+    looking: Duration,
+    config: Config,
+    pending: Vec<connect::Pending>,
+    events: Receiver<Event>,
+    player: Sender<media::Command>,
+    levels: Levels,
+    notices: notices::Notices,
+    chat: Option<sources::voice::Remote>,
+    /// The chat app was asked, and has not answered.
+    waiting: bool,
+    /// Why it is not connected.
+    trouble: Option<Trouble>,
+    /// The step of the guide the Calls page shows, and whether the website of
+    /// that step was opened.
+    step: Option<guide::Step>,
+    gone: bool,
+    hover: bool,
+    /// The keyboard is ours, and the window that had it before.
+    keys: Option<os::Before>,
+    pressed: bool,
+    /// The current press already did something, so its release must not.
+    spent: bool,
+    fullscreen: bool,
+    /// The gesture that moves the island now.
+    pull: Pull,
+    /// Where on the screen the island was grabbed.
+    press: Option<(i32, i32)>,
+    lean: f32,
+    edge: Edge,
+    /// Width of the bar when it was last seen.
+    usual: f32,
+    /// Width of the island when it was last closed.
+    rested: f32,
+    /// What is drawn and what takes input, as canvas (left, right, bottom).
+    /// Input keeps covering what shrank away under the pointer.
+    drawn: Area,
+    area: Area,
+    /// Canvas x where the shown view starts.
+    start_x: f32,
+    /// Where the pointer was when the island closed under it.
+    parked: Option<(i32, i32)>,
+    /// Alerts waiting until the island is free.
+    later: Vec<Kind>,
+    /// Player the focus timer paused for a break.
+    hushed: Option<String>,
+    /// Shortcuts another app already has.
+    taken: Vec<String>,
+    power: power::Power,
+    /// A new power mode that was not told yet.
+    held: Option<power::Change>,
+    /// Memory is low, until it is well below that again.
+    tight: bool,
+    beat: u32,
+    pet: Option<Pet>,
+    mind: Mind,
+    /// The pet's part of the closed bar, on the canvas, while it is there.
+    perch: Option<(f32, f32)>,
+    /// The pointer is on it.
+    petted: bool,
+    /// How often it came by in a card of its own.
+    visits: usize,
+    errand: Errand,
+    settings: Option<Settings>,
+    updates: updates::Updates,
+    /// Colours of the theme as the sliders have them. Black alone would forget
+    /// its hue.
+    shades: [(f32, f32, f32); 2],
+    /// The screen behind the island, for glass, and what was last seen of it.
+    screen: CompositionSurfaceBrush,
+    #[cfg(windows)]
+    pane: Option<crate::lens::Pane>,
+    seen: Option<Box<behind::Shot>>,
+    behind: Option<behind::Behind>,
+    /// The same for the settings window.
+    behind_settings: Option<behind::Behind>,
+    /// Memory is about to be handed back, and when that was done last.
+    trimming: bool,
+    trimmed: Instant,
+    /// The background picture, what it is, and its height for a width of 1.
+    picture: CompositionSurfaceBrush,
+    loaded: Option<(crate::theme::Art, f32)>,
+    /// Leads to the settings. Sits in the bubble beside the open island.
+    gear: Layer,
+    /// The user's own things on the bar, and the battery as last read. The
+    /// second holds those right of a camera.

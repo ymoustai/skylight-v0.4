@@ -1,0 +1,259 @@
+diff --git a/crates/skylight/src/app.rs b/crates/skylight/src/app.rs
+index 10e2893..a8adef0 100644
+--- a/crates/skylight/src/app.rs
++++ b/crates/skylight/src/app.rs
+@@ -1991,7 +1991,7 @@ impl App {
+         match &mut self.views.music {
+             Some(m) => m.update(&self.ui, track)?,
+             None => {
+-                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone())?;
++                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone(), self.config.music_art_blur)?;
+                 self.views.music = Some(m);
+                 self.shown = None;
+             }
+diff --git a/crates/skylight/src/config.rs b/crates/skylight/src/config.rs
+index e24701d..6ad7900 100644
+--- a/crates/skylight/src/config.rs
++++ b/crates/skylight/src/config.rs
+@@ -173,6 +173,8 @@ pub struct Config {
+     pub private: bool,
+     /// The island takes its colours and backdrop from the cover of the song.
+     pub match_art: bool,
++    /// Blur of the immersive album-art background, in DIPs.
++    pub music_art_blur: u32,
+     /// Look for newer versions of this app.
+     pub updates: bool,
+     /// Keep the first AI tool connected, or ask before connecting it.
+@@ -263,7 +265,7 @@ impl Default for Config {
+             // A Mac keeps the island below the camera or the menu bar, where an
+             // app window is nearly always under it.
+             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
+-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, match_art: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
++            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, match_art: false, music_art_blur: 18, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new() }
+     }
+ }
+@@ -518,6 +520,7 @@ impl Config {
+                 "theme_ribbon" => c.theme.ribbon = on,
+                 "theme_angel" => c.theme.angel = on,
+                 "theme_match_art" => c.match_art = on,
++                "music_art_blur" => c.music_art_blur = number(c.music_art_blur).min(64),
+                 "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
+                 "notch" => c.notch = on,
+                 "notch_split" => c.notch_split = on,
+@@ -672,6 +675,8 @@ impl Config {
+              theme_angel = {}\n\
+              # Colours and backdrop from the cover of the song that is on.\n\
+              theme_match_art = {}\n\
++             # Blur of the full-player album artwork background, in DIPs.\n\
++             music_art_blur = {}\n\
+              # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
+              theme_corners = {}\n\
+              theme_corner_style = {}\n\
+@@ -725,7 +730,7 @@ impl Config {
+                 Back::Glass => "glass",
+                 Back::Picture => "picture",
+             },
+-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.match_art), t.round, corner_name(t.corner),
++            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.match_art), self.music_art_blur, t.round, corner_name(t.corner),
+             t.kit.map_or("", kit_name),
+             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
+             pictures,
+@@ -1267,6 +1272,7 @@ fn valid_value(key: &str, value: &str) -> bool {
+         "theme" => matches!(value, "solid" | "glass" | "picture"),
+         "theme_colour" | "theme_line_colour" => unhex(value).is_some(),
+         "theme_cover" | "theme_blur" | "theme_vivid" | "theme_edge" | "theme_shine" | "theme_corners" | "theme_line_width" => value.parse::<u32>().is_ok(),
++        "music_art_blur" => matches!(value.parse::<u32>(), Ok(n) if n <= 64),
+         "theme_corner_style" => corner(value).is_some(),
+         "theme_corners_before" => value.is_empty() || value.split_once(' ').is_some_and(|(style, size)| corner(style).is_some() && size.parse::<u32>().is_ok()),
+         "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
+@@ -1362,6 +1368,7 @@ mod tests {
+             replies: false,
+             private: true,
+             match_art: true,
++            music_art_blur: 27,
+             updates: false,
+             calls: false,
+             numbers: false,
+diff --git a/crates/skylight/src/options.rs b/crates/skylight/src/options.rs
+index 757ea72..17d07ef 100644
+--- a/crates/skylight/src/options.rs
++++ b/crates/skylight/src/options.rs
+@@ -348,6 +348,7 @@ impl App {
+         match page {
+             Page::Look => {
+                 items.push(on(tr("Match song artwork"), c.match_art, Pick::MatchArt, tr("While a song is on, its cover colours the island")));
++                items.push(slide(tr("Album background blur"), " px", (0, 64), c.music_art_blur, Slide::MusicBlur));
+                 items.push(Item::Themes {
+                     active_preset: if c.active_custom.is_some() { None } else { t.preset() },
+                     active_custom: c.active_custom.clone(),
+@@ -1226,6 +1227,7 @@ impl App {
+                 match what {
+                     Slide::Cover => c.theme.cover = to,
+                     Slide::Blur => c.theme.blur = to,
++                    Slide::MusicBlur => c.music_art_blur = to.min(64),
+                     Slide::Vivid => c.theme.vivid = to,
+                     Slide::Edge => c.theme.edge = to,
+                     Slide::Shine => c.theme.shine = to,
+@@ -1531,6 +1533,11 @@ impl App {
+         if now.motion != before.motion {
+             self.ui.motion = moves(&now);
+         }
++        if now.music_art_blur != before.music_art_blur {
++            if let Some(music) = &mut self.views.music {
++                music.set_art_blur(&self.ui, now.music_art_blur)?;
++            }
++        }
+         if now.notch != before.notch {
+             self.windows.hang(now.notch)?;
+         }
+@@ -2009,7 +2016,7 @@ fn apply_custom_slide(draft: &mut CustomTheme, shades: &mut [(f32, f32, f32); 2]
+             };
+             draft.line = from_hsv(shade.0, shade.1, shade.2);
+         }
+-        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black => {}
++        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black | Slide::MusicBlur => {}
+     }
+ }
+ 
+diff --git a/crates/skylight/src/ui.rs b/crates/skylight/src/ui.rs
+index 10869df..cc113bb 100644
+--- a/crates/skylight/src/ui.rs
++++ b/crates/skylight/src/ui.rs
+@@ -197,6 +197,19 @@ impl Layer {
+         self.redraw_from(ui, (0.0, 0.0), draw)
+     }
+ 
++    /// Uses decoded album artwork as the source of this layer's blurred brush.
++    pub fn image(&self, ui: &Ui, pixels: &[u8], side: u32, blur: f32) -> Result<()> {
++        let surface = ui.gpu.image(pixels, side)?;
++        self.brush.SetStretch(CompositionStretch::UniformToFill)?;
++        self.brush.SetSurface(&surface)?;
++        self.blur.Properties()?.InsertScalar(&blur::AMOUNT.into(), blur.max(0.0) * ui.scale)
++    }
++
++    /// Changes the blur without rebuilding the artwork surface.
++    pub fn set_blur(&self, ui: &Ui, amount: f32) -> Result<()> {
++        self.blur.Properties()?.InsertScalar(&blur::AMOUNT.into(), amount.max(0.0) * ui.scale)
++    }
++
+     /// Shows the part of a larger drawing that starts at `from`.
+     pub fn redraw_from(&self, ui: &Ui, from: (f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+         let surface = ui.gpu.part(from, self.size, ui.scale, |dc| {
+diff --git a/crates/skylight/src/views/menu.rs b/crates/skylight/src/views/menu.rs
+index 6b89dfc..8eb2a00 100644
+--- a/crates/skylight/src/views/menu.rs
++++ b/crates/skylight/src/views/menu.rs
+@@ -65,6 +65,7 @@ pub enum CustomFlag {
+ pub enum Slide {
+     Cover,
+     Blur,
++    MusicBlur,
+     Vivid,
+     Edge,
+     Shine,
+diff --git a/crates/skylight/src/views/music.rs b/crates/skylight/src/views/music.rs
+index 3a117c4..74495ce 100644
+--- a/crates/skylight/src/views/music.rs
++++ b/crates/skylight/src/views/music.rs
+@@ -187,6 +187,10 @@ pub struct Music {
+     faces: Faces,
+     grab: Option<(Grab, f32)>,
+     cover: Cover,
++    /// Full-card artwork shown when the cover is clicked.
++    backdrop: Layer,
++    immersive: bool,
++    art_blur: f32,
+     bars: Bars,
+     header: Layer,
+     /// Title and artist in the wide bar, and the width they need.
+@@ -242,9 +246,12 @@ fn faces(players: &[Player]) -> Vec<(Option<*const Art>, bool)> {
+ }
+ 
+ impl Music {
+-    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
++    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>, art_blur: u32) -> Result<Self> {
+         let mut me = Self {
+             cover: Cover::new(ui)?,
++            backdrop: ui.layer((W, 320.0), |c| { c.fill((0.04, 0.04, 0.05)); Ok(()) })?,
++            immersive: false,
++            art_blur: art_blur as f32,
+             bars: Bars::new(ui)?,
+             header: ui.layer(header_size(W), |_| Ok(()))?,
+             strap: ui.layer((LINE_W, PILL), |_| Ok(()))?,
+@@ -292,6 +299,8 @@ impl Music {
+             placed: None,
+         };
+         let put = main.content.Children()?;
++        put.InsertAtBottom(&me.backdrop.visual)?;
++        me.backdrop.visual.SetOpacity(0.0)?;
+         for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
+             put.InsertAtTop(&layer.visual)?;
+         }
+@@ -416,6 +425,15 @@ impl Music {
+         &self.track
+     }
+ 
++    pub fn set_art_blur(&mut self, ui: &Ui, amount: u32) -> Result<()> {
++        self.backdrop.set_blur(ui, amount as f32)?;
++        self.art_blur = amount as f32;
++        if self.immersive && self.track.art.is_some() {
++            self.backdrop.look(ui, 0.82, self.art_blur, 1.0, 160)?;
++        }
++        Ok(())
++    }
++
+     pub fn update(&mut self, ui: &Ui, track: Track) -> Result<()> {
+         let art = |t: &Track| t.art.as_ref().map(std::sync::Arc::as_ptr);
+         let new_song = !self.track.same_song(&track);
+@@ -435,6 +453,14 @@ impl Music {
+         }
+         if redraw {
+             self.draw_song(ui)?;
++            if self.track.art.is_none() {
++                self.immersive = false;
++                self.backdrop.look(ui, 0.0, self.art_blur, 1.0, 220)?;
++            }
++            if self.immersive {
++                self.backdrop.look(ui, 0.0, self.art_blur, 1.0, 100)?;
++                self.backdrop.look(ui, 0.82, self.art_blur, 1.0, 360)?;
++            }
+             if new_song && self.form == Form::Expanded {
+                 self.header.pulse(ui)?;
+                 slide(ui, &self.header.visual.cast()?, (self.col.from + HEADER_X, HEADER_Y), self.way)?;
+@@ -699,6 +725,9 @@ impl Music {
+         let art = self.track.art.clone();
+         let art = art.as_deref();
+         self.cover.paint(ui, art)?;
++        if let Some(art) = art {
++            self.backdrop.image(ui, &art.pixels, art.side, self.art_blur)?;
++        }
+         self.bars.tint(ui, crate::theme::accent(art.map_or((1.0, 1.0, 1.0), |a| a.accent)))?;
+         self.draw_header(ui)?;
+         let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
+@@ -982,6 +1011,10 @@ impl Activity for Music {
+         // The player as usual, also with the words beside it.
+         let normal = open && (self.page == Page::Controls || sung && !tower);
+         self.header.show(ui, open)?;
++        let (backdrop_w, backdrop_h) = self.size(form);
++        self.backdrop.resize(ui, (backdrop_w, backdrop_h))?;
++        self.backdrop.visual.SetOffset(ui.v3((self.col.from, 0.0)))?;
++        self.backdrop.look(ui, if open && self.immersive && self.track.art.is_some() { 0.82 } else { 0.0 }, self.art_blur, 1.0, 300)?;
+         self.strap.show(ui, matches!(form, Form::Bar(_)) && !self.resting)?;
+         self.draw_quote(ui)?;
+         self.quote.show(ui, tower || (normal && (sung || self.has_lyrics())))?;
+@@ -1107,6 +1140,14 @@ impl Activity for Music {
+             self.volume_changed(ui)?;
+             return Ok(true);
+         }
++        if self.form == Form::Expanded && !matches!(self.page, Page::Outputs | Page::Sounds)
++            && x >= PAD && x <= PAD + COVER && y >= 20.0 && y <= 20.0 + COVER
++            && self.track.art.is_some()
++        {
++            self.immersive = !self.immersive;
++            self.backdrop.look(ui, if self.immersive { 0.82 } else { 0.0 }, self.art_blur, 1.0, 360)?;
++            return Ok(true);
++        }
+         let quoted = self.page == Page::Lyrics || self.has_lyrics();
+         if quoted && (x - quote_x(w)).abs() <= 18.0 && (y - QUOTE_Y).abs() <= 18.0 {
+             self.sing(ui)?;

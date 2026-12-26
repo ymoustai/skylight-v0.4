@@ -1,0 +1,250 @@
+﻿                    self.custom_trouble = None;
+                    if let Some(s) = &mut self.settings {
+                        s.rename_edit = None;
+                    }
+                    page = Page::Editor;
+                }
+            }
+            Pick::RenameCustom(id) => {
+                if let Some(name) = self.custom_store.get(&id).map(|ct| ct.name.clone()) {
+                    if let Some(s) = &mut self.settings {
+                        s.start_rename(&self.ui, Named::Theme(id), name)?;
+                    }
+                }
+            }
+            Pick::RenameDraft => {
+                if let Some(name) = self.studio_draft.as_ref().map(|d| d.name.clone()) {
+                    if let Some(s) = &mut self.settings {
+                        s.start_rename(&self.ui, Named::Draft, name)?;
+                    }
+                }
+            }
+            Pick::NamePet(pet) => {
+                let name = c.nickname(pet).unwrap_or_default().to_owned();
+                if let Some(s) = &mut self.settings {
+                    s.start_rename(&self.ui, Named::Pet(pet), name)?;
+                }
+            }
+            Pick::SetName(target, name) => match target {
+                Named::Pet(pet) => c.name_pet(pet, &name),
+                Named::Theme(id) => match self.custom_store.rename(&id, &name) {
+                    Ok(()) => self.custom_trouble = None,
+                    Err(e) => {
+                        self.custom_trouble = Some(e);
+                        if let Some(s) = &mut self.settings {
+                            s.rename_edit = Some((Named::Theme(id), name));
+                            s.rename_all_selected = true;
+                        }
+                    }
+                },
+                Named::Draft => {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                            self.custom_trouble = None;
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((Named::Draft, name));
+                                s.rename_all_selected = true;
+                            }
+                        }
+                    }
+                }
+            },
+            Pick::ResetCustom => {
+                if let Some(base) = self.studio_base.clone() {
+                    self.studio_shades = base.to_theme(&self.custom_store, &c.theme).shades();
+                    self.studio_draft = Some(base);
+                    self.custom_trouble = None;
+                }
+            }
+            Pick::ExportCustom => {
+                if let Some(draft) = &self.studio_draft {
+                    self.custom_trouble = Some(match self.custom_store.export(draft, &crate::custom::downloads()) {
+                        Ok(path) => fill(tr("Saved to {path}"), &[("path", &path.display())]),
+                        Err(e) => e,
+                    });
+                }
+            }
+            Pick::ImportCustom => {
+                picture::choose_custom_theme(self.custom_store.dir.clone());
+                return Ok(());
+            }
+            Pick::PasteName => {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    if let Some(s) = &mut self.settings {
+                        s.insert(&text);
+                        page = s.sought().map_or_else(|before| before, |_| Page::Search);
+                    }
+                }
+            }
+            Pick::DuplicateCustom(id) => match self.custom_store.duplicate(&id) {
+                Ok(_) => self.custom_trouble = None,
+                Err(e) => self.custom_trouble = Some(e),
+            },
+            Pick::AskDeleteCustom(id, name) => {
+                if let Some(s) = &mut self.settings {
+                    s.open_delete_modal(&self.ui, id, name)?;
+                    return Ok(());
+                }
+            }
+            Pick::CancelDeleteCustom => {
+                if let Some(s) = &mut self.settings {
+                    s.delete_modal = None;
+                }
+                return Ok(());
+            }
+            Pick::ConfirmDeleteCustom(id) => {
+                if let Some(s) = &mut self.settings {
+                    s.delete_modal = None;
+                }
+                match self.custom_store.delete(&id) {
+                    Ok(_) => {
+                        self.custom_trouble = None;
+                        if c.active_custom.as_deref() == Some(id.as_str()) {
+                            c.active_custom = None;
+                            self.loaded = None;
+                            c.theme.apply(0);
+                            self.shades = c.theme.shades();
+                        }
+                        if self.studio_draft.as_ref().is_some_and(|d| d.id == id) {
+                            self.studio_draft = None;
+                            if page == Page::Editor {
+                                page = Page::Studio;
+                            }
+                        }
+                    }
+                    Err(e) => self.custom_trouble = Some(e),
+                }
+            }
+            Pick::SaveCustom => {
+                let pending_rename = self
+                    .settings
+                    .as_mut()
+                    .and_then(|s| {
+                        s.rename_all_selected = false;
+                        s.rename_edit.take()
+                    });
+                let mut valid = true;
+                if let Some((Named::Draft, pending_name)) = pending_rename {
+                    let ignore = self.studio_draft.as_ref().map(|d| d.id.as_str());
+                    match self.custom_store.validate_name(&pending_name, ignore) {
+                        Ok(clean) => {
+                            if let Some(draft) = &mut self.studio_draft {
+                                draft.name = clean;
+                            }
+                        }
+                        Err(e) => {
+                            self.custom_trouble = Some(e);
+                            if let Some(s) = &mut self.settings {
+                                s.rename_edit = Some((Named::Draft, pending_name));
+                                s.rename_all_selected = true;
+                            }
+                            valid = false;
+                        }
+                    }
+                }
+                if valid {
+                    if let Some(draft) = self.studio_draft.clone() {
+                        match self.custom_store.validate_name(&draft.name, Some(&draft.id)) {
+                            Err(e) => self.custom_trouble = Some(e),
+                            Ok(clean) => {
+                                let mut to_save = draft;
+                                to_save.name = clean;
+                                match self.custom_store.upsert(to_save) {
+                                    Ok(saved_id) => {
+                                        self.custom_trouble = None;
+                                        if let Some(ct) = self.custom_store.get(&saved_id) {
+                                            let old_art = c.theme.art();
+                                            c.active_custom = Some(saved_id);
+                                            c.theme = ct.to_theme(&self.custom_store, &c.theme);
+                                            if c.theme.art() != old_art {
+                                                self.loaded = None;
+                                            }
+                                            self.shades = c.theme.shades();
+                                        }
+                                        self.studio_draft = None;
+                                        page = Page::Studio;
+                                    }
+                                    Err(e) => self.custom_trouble = Some(e),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Pick::ChooseCustomImage => {
+                picture::choose_custom_image(self.custom_store.dir.clone());
+                return Ok(());
+            }
+            Pick::RemoveCustomImage => {
+                if let Some(draft) = &mut self.studio_draft {
+                    draft.image = None;
+                    if draft.back == Back::Picture {
+                        draft.back = Back::Solid;
+                    }
+                }
+            }
+            Pick::CustomBack(back) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    draft.back = back;
+                }
+            }
+            Pick::CustomCorner(corner) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    draft.corner = corner;
+                }
+            }
+            Pick::CustomToggle(flag) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    match flag {
+                        CustomFlag::Snow => draft.snow ^= true,
+                        CustomFlag::Tree => draft.tree ^= true,
+                        CustomFlag::Ribbon => draft.ribbon ^= true,
+                        CustomFlag::Angel => draft.angel ^= true,
+                    }
+                }
+            }
+            Pick::CustomSlide(what, to) => {
+                if let Some(draft) = &mut self.studio_draft {
+                    apply_custom_slide(draft, &mut self.studio_shades, what, to);
+                }
+            }
+            Pick::Slide(what, to, _) if page == Page::Editor => {
+                if let Some(draft) = &mut self.studio_draft {
+                    apply_custom_slide(draft, &mut self.studio_shades, what, to);
+                }
+            }
+            Pick::Slide(what, to, _) => {
+                let part = to as f32 / 100.0;
+                let slot = c.theme.slot();
+                match what {
+                    Slide::Cover => c.theme.cover = to,
+                    Slide::Blur => c.theme.blur = to,
+                    Slide::Vivid => c.theme.vivid = to,
+                    Slide::Edge => c.theme.edge = to,
+                    Slide::Shine => c.theme.shine = to,
+                    Slide::Round => c.theme.round = to,
+                    Slide::Pen => c.theme.pen = to,
+                    Slide::Zoom => c.theme.spots[slot].zoom = to,
+                    Slide::Across => c.theme.spots[slot].across = to,
+                    Slide::Down => c.theme.spots[slot].down = to,
+                    Slide::Low => c.low = to,
+                    Slide::Visits => c.visit_minutes = to,
+                    Slide::Work => c.focus = to,
+                    Slide::Rest => c.rest = to,
+                    Slide::Black => {
+                        c.settings_black = to;
+                        if let Some(s) = &mut self.settings {
+                            s.set_black(&self.ui, part)?;
+                        }
+                        self.watch_settings();
+                    }
+                    Slide::Hue | Slide::Rich | Slide::Light => {
+                        let shade = &mut self.shades[0];
+                        *shade = recolour(*shade, what, if what == Slide::Hue { to as f32 / 360.0 } else { part });

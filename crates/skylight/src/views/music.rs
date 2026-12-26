@@ -36,6 +36,8 @@ const SEEK_X: f32 = PAD + 48.0;
 const CONTROLS_Y: f32 = 144.0;
 /// From play to the buttons beside it.
 const STEP: f32 = 86.0;
+const SPOTIFY_STEP: f32 = 140.0;
+const SPOTIFY_PRESS_GUARD: Duration = Duration::from_millis(900);
 const VOLUME_Y: f32 = 184.0;
 const LOUD_X: f32 = PAD + 34.0;
 /// Player icons and the button for the sound list.
@@ -67,6 +69,10 @@ const LIST_Y: f32 = 94.0;
 const MAX_ROWS: usize = 5;
 const SOUND_ROW: f32 = 46.0;
 
+fn player_color() -> (f32, f32, f32) {
+    if crate::theme::art_matched() { crate::theme::line() } else { crate::theme::ink() }
+}
+
 // What follows depends on `w`, the width of the open card.
 
 fn header_size(w: f32) -> (f32, f32) {
@@ -90,7 +96,6 @@ fn quote_x(w: f32) -> f32 {
     w - PAD - BARS.0 - 28.0
 }
 
-/// The like button, left of the one for the lyrics.
 fn heart_x(w: f32) -> f32 {
     quote_x(w) - 38.0
 }
@@ -107,12 +112,8 @@ fn level_size(w: f32) -> (f32, f32) {
     ((w - 240.0).clamp(60.0, 130.0), 6.0)
 }
 
-fn star_x(w: f32) -> f32 {
-    w - PAD - 9.0
-}
-
 fn play_x(w: f32) -> f32 {
-    star_x(w) - 28.0
+    w - PAD - 24.0
 }
 
 fn level_x(w: f32) -> f32 {
@@ -187,6 +188,11 @@ pub struct Music {
     faces: Faces,
     grab: Option<(Grab, f32)>,
     cover: Cover,
+    /// Full-card album artwork, shown only while immersive mode is active.
+    backdrop: Layer,
+    backdrop_art: Option<Arc<Art>>,
+    immersive: bool,
+    art_blur: f32,
     bars: Bars,
     header: Layer,
     /// Title and artist in the wide bar, and the width they need.
@@ -200,6 +206,11 @@ pub struct Music {
     back: Skip,
     toggle: Toggle,
     next: Skip,
+    shuffle: Layer,
+    repeat: Layer,
+    spotify_controls: Option<spotify::Controls>,
+    shuffle_action_at: Option<Instant>,
+    repeat_action_at: Option<Instant>,
     bead: Bead,
     /// The button already shows what a press will do; the player answers later.
     guess: Option<Instant>,
@@ -242,9 +253,14 @@ fn faces(players: &[Player]) -> Vec<(Option<*const Art>, bool)> {
 }
 
 impl Music {
-    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
+    pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>, art_blur: u32) -> Result<Self> {
+        let spotify_controls = spotify::controls_for(&track.title, &track.app);
         let mut me = Self {
             cover: Cover::new(ui)?,
+            backdrop: ui.layer((W, 320.0), |_| Ok(()))?,
+            backdrop_art: None,
+            immersive: false,
+            art_blur: art_blur.min(64) as f32,
             bars: Bars::new(ui)?,
             header: ui.layer(header_size(W), |_| Ok(()))?,
             strap: ui.layer((LINE_W, PILL), |_| Ok(()))?,
@@ -256,6 +272,11 @@ impl Music {
             back: Skip::new(ui, -1.0)?,
             toggle: Toggle::new(ui, track.playing)?,
             next: Skip::new(ui, 1.0)?,
+            shuffle: ui.layer((34.0, 34.0), |_| Ok(()))?,
+            repeat: ui.layer((34.0, 34.0), |_| Ok(()))?,
+            spotify_controls,
+            shuffle_action_at: None,
+            repeat_action_at: None,
             bead: Bead::new(ui, &main.content)?,
             guess: None,
             way: 1.0,
@@ -266,7 +287,7 @@ impl Music {
             heart: ui.layer((34.0, 34.0), |_| Ok(()))?,
             liked: None,
             remotes: vec![],
-            sheet: Sheet::new(ui, &main.content.Children()?, (left(W) + PAD, SHEET_Y), W - PAD * 2.0)?,
+            sheet: Sheet::new(ui, &main.overlay.Children()?, (left(W) + PAD, SHEET_Y), W - PAD * 2.0)?,
             tall: 0.0,
             turned: Instant::now(),
             waiting: None,
@@ -291,8 +312,10 @@ impl Music {
             shut: false,
             placed: None,
         };
-        let put = main.content.Children()?;
-        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip] {
+        main.content.Children()?.InsertAtBottom(&me.backdrop.visual)?;
+        let put = main.overlay.Children()?;
+        me.backdrop.visual.SetOpacity(0.0)?;
+        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
             put.InsertAtTop(&layer.visual)?;
         }
         for root in [&me.back.root, &me.toggle.root, &me.next.root] {
@@ -310,6 +333,7 @@ impl Music {
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         me.lay(ui)?;
         me.draw_song(ui)?;
+        me.colors_changed(ui)?;
         Ok(me)
     }
 
@@ -361,6 +385,8 @@ impl Music {
         ] {
             put(root.cast()?, x + middle - side / 2.0, CONTROLS_Y - side / 2.0)?;
         }
+        put(self.shuffle.visual.cast()?, x + w / 2.0 - SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
+        put(self.repeat.visual.cast()?, x + w / 2.0 + SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
         put(self.seek.root.cast()?, x + SEEK_X, TIME_Y - 3.0)?;
         put(self.loud.root.cast()?, x + LOUD_X, VOLUME_Y - 3.0)?;
         for (i, level) in self.levels.iter().enumerate() {
@@ -370,17 +396,43 @@ impl Music {
         self.draw_loud_icons(ui)
     }
 
+    fn draw_spotify_controls(&self, ui: &Ui) -> Result<()> {
+        let Some(state) = self.spotify_controls else {
+            return Ok(());
+        };
+        let color = player_color();
+        let (on_alpha, off_alpha) = if crate::theme::art_matched() { (0.25, 0.1) } else { (0.22, 0.08) };
+        self.shuffle.redraw(ui, |c| {
+            c.disc((17.0, 17.0), 16.0, &c.color(color, if state.shuffle { on_alpha } else { off_alpha })?);
+            tinted(c, &icons::SHUFFLE, (17.0, 17.0), 19.0, color, if state.shuffle { 1.0 } else { 0.62 })
+        })?;
+        self.repeat.redraw(ui, |c| {
+            let active = state.repeat != spotify::Repeat::Off;
+            c.disc((17.0, 17.0), 16.0, &c.color(color, if active { on_alpha } else { off_alpha })?);
+            tinted(c, &icons::REPEAT, (17.0, 17.0), 19.0, color, if active { 1.0 } else { 0.62 })?;
+            if state.repeat == spotify::Repeat::Track {
+                c.text.draw(c.dc, "1", style(8.5, 750.0, Align::Center), (21.0, 19.0, 9.0, 10.0), &c.color(color, 1.0)?)?;
+            }
+            Ok(())
+        })
+    }
+
     fn draw_loud_icons(&self, ui: &Ui) -> Result<()> {
         let w = self.col.width;
         self.loud_icons.redraw(ui, |c| {
-            icon(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, 0.65)?;
-            icon(c, &icons::HEADPHONES, (output_x(w), 15.0), 24.0, 0.85)
+            let color = player_color();
+            tinted(c, &icons::SPEAKER, (PAD + 11.0, 15.0), 22.0, color, 0.75)?;
+            tinted(c, &icons::HEADPHONES, (output_x(w), 15.0), 24.0, color, 0.9)
         })
     }
 
     /// Whether the full lyrics are open.
     pub fn sings(&self) -> bool {
         self.page == Page::Lyrics
+    }
+
+    fn spotify_buttons_visible(&self) -> bool {
+        self.form == Form::Expanded && (self.page == Page::Controls || self.page == Page::Lyrics && self.aside())
     }
 
     /// Words beside the player, which then stays as it is.
@@ -416,12 +468,44 @@ impl Music {
         &self.track
     }
 
+    /// Seek-thumb position in the expanded view, for the selected pet.
+    pub fn pet_seek_position(&self) -> Option<(f32, f32)> {
+        (self.form == Form::Expanded).then(|| {
+            let progress = if self.track.length > 0.0 { (self.track.position() / self.track.length).clamp(0.0, 1.0) as f32 } else { 0.0 };
+            (self.col.from + SEEK_X + progress * seek_size(self.col.width).0, TIME_Y - 3.0 + self.low())
+        })
+    }
+
+    pub fn set_art_blur(&mut self, ui: &Ui, amount: u32) -> Result<()> {
+        self.art_blur = amount.min(64) as f32;
+        self.backdrop.set_blur(ui, self.art_blur)
+    }
+
+    pub fn colors_changed(&self, ui: &Ui) -> Result<()> {
+        let color = player_color();
+        self.back.tint(ui, color)?;
+        self.next.tint(ui, color)?;
+        self.toggle.tint(ui, color)?;
+        self.draw_spotify_controls(ui)?;
+        self.draw_loud_icons(ui)?;
+        self.draw_heart(ui)?;
+        self.draw_quote(ui)
+    }
+
     pub fn update(&mut self, ui: &Ui, track: Track) -> Result<()> {
         let art = |t: &Track| t.art.as_ref().map(std::sync::Arc::as_ptr);
         let new_song = !self.track.same_song(&track);
         let redraw = new_song || art(&self.track) != art(&track);
         let toggled = self.track.playing != track.playing;
         self.track = track;
+        let spotify_controls = spotify::controls_for(&self.track.title, &self.track.app);
+        if spotify_controls != self.spotify_controls {
+            self.spotify_controls = spotify_controls;
+            self.draw_spotify_controls(ui)?;
+            let visible = self.spotify_buttons_visible() && spotify_controls.is_some();
+            self.shuffle.show(ui, visible)?;
+            self.repeat.show(ui, visible)?;
+        }
         if new_song {
             self.lines.clear();
             self.line = None;
@@ -434,7 +518,17 @@ impl Music {
             }
         }
         if redraw {
+            if new_song && self.immersive && self.form == Form::Expanded {
+                self.backdrop.look(ui, 0.0, self.art_blur, 1.0, 110)?;
+            }
             self.draw_song(ui)?;
+            self.colors_changed(ui)?;
+            if self.track.art.is_none() && self.immersive {
+                self.immersive = false;
+                self.backdrop.look(ui, 0.0, self.art_blur, 1.0, 220)?;
+            } else if new_song && self.immersive && self.form == Form::Expanded {
+                self.backdrop.look(ui, 0.82, self.art_blur, 1.0, 360)?;
+            }
             if new_song && self.form == Form::Expanded {
                 self.header.pulse(ui)?;
                 slide(ui, &self.header.visual.cast()?, (self.col.from + HEADER_X, HEADER_Y), self.way)?;
@@ -501,7 +595,7 @@ impl Music {
 
     /// True while the waveform is on screen and has something to show.
     pub fn wants_levels(&self) -> bool {
-        self.track.playing && self.form != Form::Hidden
+        self.track.playing && self.form != Form::Hidden && !self.remote_playback()
     }
 
     pub fn set_lyrics(&mut self, ui: &Ui, lines: Vec<Line>) -> Result<()> {
@@ -534,6 +628,16 @@ impl Music {
     /// Redraws the clock and returns when to call again, if it is running.
     pub fn tick(&mut self, ui: &Ui) -> Result<()> {
         self.settle(ui)?;
+        // Spotify Connect sessions (including playback from a phone) have no
+        // local process to sample. Keep the compact waveform alive from the
+        // authoritative playing state in that case.
+        if self.remote_playback() && self.track.playing && self.form != Form::Hidden {
+            let t = self.track.position() as f32;
+            let levels = std::array::from_fn(|i| {
+                (0.12 + 0.78 * (0.5 + 0.5 * (t * 4.2 + i as f32 * 1.1).sin())).clamp(0.0, 1.0)
+            });
+            self.bars.set(ui, &levels)?;
+        }
         if self.waiting.is_some_and(|w| w.elapsed() > PATIENCE) {
             return self.set_lyrics(ui, vec![]);
         }
@@ -563,6 +667,9 @@ impl Music {
 
     /// Time until the clock or the lyric line changes next.
     pub fn next_tick(&self) -> Option<Duration> {
+        if self.remote_playback() && self.track.playing && self.form != Form::Hidden {
+            return Some(Duration::from_millis(90));
+        }
         if self.form == Form::Expanded && self.page == Page::Sounds {
             return Some(Duration::from_secs(1));
         }
@@ -576,6 +683,10 @@ impl Music {
         let second = 1.0 - now.fract();
         let line = self.lines.iter().map(|l| l.at - now).find(|d| *d > 0.0).unwrap_or(second);
         Some(Duration::from_secs_f64(second.min(line).max(0.02) + 0.005))
+    }
+
+    fn remote_playback(&self) -> bool {
+        self.track.app.starts_with("Spotify on ")
     }
 
     /// The page has the clock and the play buttons.
@@ -672,25 +783,34 @@ impl Music {
         let w = header_size(self.col.width).0 - button;
         self.header.redraw(ui, |c| {
             let t = &self.track;
-            c.text.draw(c.dc, &t.title, style(17.0, 620.0, Align::Left), (0.0, 0.0, w, 25.0), &c.white(1.0)?)?;
-            c.text.draw(c.dc, &t.artist, style(15.0, 450.0, Align::Left), (0.0, 25.0, w, 22.0), &c.white(0.6)?)
+            let ink = if crate::theme::art_matched() {
+                let rgb = t.art.as_ref().map_or(crate::theme::line(), |art| art.accent);
+                let light = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
+                if light > 0.58 { (0.055, 0.06, 0.07) } else { (0.97, 0.98, 1.0) }
+            } else {
+                crate::theme::ink()
+            };
+            c.text.draw(c.dc, &t.title, style(17.0, 620.0, Align::Left), (0.0, 0.0, w, 25.0), &c.color(ink, 1.0)?)?;
+            c.text.draw(c.dc, &t.artist, style(15.0, 450.0, Align::Left), (0.0, 25.0, w, 22.0), &c.color(ink, 0.62)?)
         })
     }
 
     fn draw_heart(&self, ui: &Ui) -> Result<()> {
         let on = self.liked == Some(true);
         self.heart.redraw(ui, |c| {
-            c.disc((17.0, 17.0), 16.0, &c.white(0.13)?);
+            c.disc((17.0, 17.0), 16.0, &c.color(player_color(), 0.14)?);
             let shape = if on { &icons::HEART } else { &icons::HEART_LINE };
-            icon(c, shape, (17.0, 17.5), 19.0, 0.95)
+            tinted(c, shape, (17.0, 17.5), 19.0, player_color(), 0.98)
         })
     }
 
     fn draw_quote(&self, ui: &Ui) -> Result<()> {
         let on = self.page == Page::Lyrics;
         self.quote.redraw(ui, |c| {
-            c.disc((17.0, 17.0), 16.0, &c.white(if on { 0.92 } else { 0.13 })?);
-            let ink = if on { crate::theme::inverse() } else { crate::theme::ink() };
+            let color = player_color();
+            let matched = crate::theme::art_matched();
+            c.disc((17.0, 17.0), 16.0, &c.color(color, if matched { if on { 0.78 } else { 0.14 } } else if on { 0.92 } else { 0.13 })?);
+            let ink = if on && !matched { crate::theme::inverse() } else { color };
             tinted(c, &icons::QUOTE, (17.0, 17.5), 19.0, ink, 0.95)
         })
     }
@@ -699,6 +819,15 @@ impl Music {
         let art = self.track.art.clone();
         let art = art.as_deref();
         self.cover.paint(ui, art)?;
+        let same_art = self.backdrop_art.as_ref().zip(self.track.art.as_ref())
+            .is_some_and(|(old, new)| Arc::ptr_eq(old, new));
+        let changed = !same_art && (self.backdrop_art.is_some() || self.track.art.is_some());
+        if changed {
+            self.backdrop_art = self.track.art.clone();
+            if let Some(art) = art {
+                self.backdrop.image(ui, &art.pixels, art.side, self.art_blur)?;
+            }
+        }
         self.bars.tint(ui, crate::theme::accent(art.map_or((1.0, 1.0, 1.0), |a| a.accent)))?;
         self.draw_header(ui)?;
         let (title, artist) = (style(13.5, 620.0, Align::Left), style(13.5, 450.0, Align::Left));
@@ -788,7 +917,7 @@ impl Music {
 
     fn draw_sounds(&self, ui: &Ui) -> Result<()> {
         let w = self.col.width;
-        let (level_x, play_x, star_x) = (level_x(w), play_x(w), star_x(w));
+        let (level_x, play_x) = (level_x(w), play_x(w));
         self.list.redraw(ui, |c| {
             for (i, row) in self.rows.iter().enumerate() {
                 let y = (i as f32 + 0.5) * SOUND_ROW;
@@ -801,8 +930,6 @@ impl Music {
                 c.text.draw(c.dc, title, style(12.0, 450.0, Align::Left), (x, y, w, 17.0), &c.white(0.55)?)?;
                 if let Some(p) = player {
                     icon(c, if p.playing { &icons::PAUSE } else { &icons::PLAY }, (play_x, y), 22.0, 1.0)?;
-                    let star = if p.favourite { &icons::STAR } else { &icons::STAR_LINE };
-                    icon(c, star, (star_x, y), 20.0, if p.favourite { 1.0 } else { 0.45 })?;
                 }
             }
             Ok(())
@@ -827,18 +954,16 @@ impl Music {
         };
         let player = row.player.and_then(|p| self.players.get(p));
         let w = self.col.width;
-        let (level_x, play_x, star_x) = (level_x(w), play_x(w), star_x(w));
+        let (level_x, play_x) = (level_x(w), play_x(w));
         if row.sound.is_some() && x >= level_x - 8.0 && x <= level_x + level_size(w).0 + 8.0 {
             self.grab = Some((Grab::App(at as usize), 0.0));
             self.levels[at as usize].hold(ui, true)?;
             return self.pointer(ui, Pointer::Move, x, y).map(|_| ());
         }
         if player.is_some() && x > play_x - 16.0 {
-            let middle = if x > (play_x + star_x) / 2.0 { star_x } else { play_x };
-            self.touch(ui, middle, LIST_Y + (at + 0.5) * SOUND_ROW, 17.0)?;
+            self.touch(ui, play_x, LIST_Y + (at + 0.5) * SOUND_ROW, 17.0)?;
         }
         match player {
-            Some(p) if x > (play_x + star_x) / 2.0 => self.command(Command::Favour(p.id.clone())),
             Some(p) if x > play_x - 16.0 => self.command(Command::ToggleIn(p.id.clone())),
             Some(p) if x < level_x => {
                 self.command(Command::Show(p.id.clone()));
@@ -922,6 +1047,7 @@ impl Music {
 
 impl Activity for Music {
     fn repaint(&mut self, ui: &Ui) -> Result<()> {
+        self.colors_changed(ui)?;
         self.draw_song(ui)?;
         self.draw_quote(ui)?;
         self.draw_heart(ui)?;
@@ -982,6 +1108,22 @@ impl Activity for Music {
         // The player as usual, also with the words beside it.
         let normal = open && (self.page == Page::Controls || sung && !tower);
         self.header.show(ui, open)?;
+        if open {
+            let size = self.size(form);
+            self.backdrop.resize(ui, size)?;
+            self.backdrop.visual.SetOffset(ui.v3((self.col.from, 0.0)))?;
+            if opened && self.immersive {
+                self.backdrop.look(
+                    ui,
+                    if self.track.art.is_some() { 0.82 } else { 0.0 },
+                    self.art_blur,
+                    1.0,
+                    300,
+                )?;
+            }
+        } else if self.immersive {
+            self.backdrop.look(ui, 0.0, self.art_blur, 1.0, 220)?;
+        }
         self.strap.show(ui, matches!(form, Form::Bar(_)) && !self.resting)?;
         self.draw_quote(ui)?;
         self.quote.show(ui, tower || (normal && (sung || self.has_lyrics())))?;
@@ -997,6 +1139,9 @@ impl Activity for Music {
         for layer in [&self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
+        let spotify_buttons = self.spotify_buttons_visible() && self.spotify_controls.is_some();
+        self.shuffle.show(ui, spotify_buttons)?;
+        self.repeat.show(ui, spotify_buttons)?;
         self.lyrics.show(ui, normal && !sung && self.has_lyrics())?;
         self.list.show(ui, open && !normal && !tower)?;
         self.show_levels(ui)?;
@@ -1084,6 +1229,16 @@ impl Activity for Music {
         if what != Pointer::Down {
             return Ok(false);
         }
+        if self.form == Form::Expanded
+            && matches!(self.page, Page::Controls | Page::Lyrics)
+            && self.track.art.is_some()
+            && (x - (PAD + COVER / 2.0)).abs() <= COVER / 2.0
+            && (y - 50.0).abs() <= COVER / 2.0
+        {
+            self.immersive = !self.immersive;
+            self.backdrop.look(ui, if self.immersive { 0.82 } else { 0.0 }, self.art_blur, 1.0, 360)?;
+            return Ok(true);
+        }
         if self.aside() && x >= w {
             self.pick(ui, y - ASIDE_Y)?;
             return Ok(true);
@@ -1135,7 +1290,23 @@ impl Activity for Music {
         }
         let near = |cx: f32, cy: f32, reach: f32| (x - cx).abs() <= reach && (y - cy).abs() <= reach;
         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
-        if near(w / 2.0, CONTROLS_Y, 24.0) {
+        if self.spotify_controls.is_some() && near(w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 19.0) {
+            self.touch(ui, w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
+            if self.shuffle_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
+                if let Some(state) = self.spotify_controls {
+                    spotify::set_shuffle(!state.shuffle);
+                    self.shuffle_action_at = Some(Instant::now());
+                }
+            }
+        } else if self.spotify_controls.is_some() && near(w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 19.0) {
+            self.touch(ui, w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
+            if self.repeat_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
+                if let Some(state) = self.spotify_controls {
+                    spotify::set_repeat(state.repeat.next());
+                    self.repeat_action_at = Some(Instant::now());
+                }
+            }
+        } else if near(w / 2.0, CONTROLS_Y, 24.0) {
             self.touch(ui, w / 2.0, CONTROLS_Y, 27.0)?;
             pop(ui, &self.toggle.root.cast()?, 0.8)?;
             let playing = !self.toggle.playing;

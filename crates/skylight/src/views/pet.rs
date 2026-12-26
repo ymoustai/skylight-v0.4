@@ -244,6 +244,7 @@ pub struct Pet {
     /// Where it is on its way, and since when.
     path: Vec<(i32, u32)>,
     since: Instant,
+    foreground: bool,
 }
 
 impl Pet {
@@ -253,11 +254,25 @@ impl Pet {
         let thing = Reel::new(ui, (Thing::SIZE, Thing::SIZE), dot(ui.scale), &root)?;
         root.SetOpacity(0.0)?;
         main.lodge.Children()?.InsertAtTop(&root)?;
-        Ok(Self { animal, root, own, thing, now: None, at: None, reach: 0, path: vec![], since: Instant::now() })
+        Ok(Self { animal, root, own, thing, now: None, at: None, reach: 0, path: vec![], since: Instant::now(), foreground: false })
     }
 
     pub fn remove(&self, main: &Shape) -> Result<()> {
-        main.lodge.Children()?.Remove(&self.root)
+        if self.foreground { main.overlay.Children()?.Remove(&self.root) }
+        else { main.lodge.Children()?.Remove(&self.root) }
+    }
+
+    pub fn foreground(&mut self, main: &Shape, on: bool) -> Result<()> {
+        if self.foreground == on { return Ok(()) }
+        if on {
+            main.lodge.Children()?.Remove(&self.root)?;
+            main.overlay.Children()?.InsertAtTop(&self.root)?;
+        } else {
+            main.overlay.Children()?.Remove(&self.root)?;
+            main.lodge.Children()?.InsertAtTop(&self.root)?;
+        }
+        self.foreground = on;
+        Ok(())
     }
 
     /// What it can do by itself where it is.

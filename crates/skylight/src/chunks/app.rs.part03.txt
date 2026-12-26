@@ -1,0 +1,250 @@
+﻿}
+
+/// The theme's rounded font where the system has it, or else the chosen one.
+fn font(config: &Config) -> Option<&str> {
+    let rounded = (cfg!(target_os = "linux") && config.theme.ribbon).then_some("Quicksand");
+    rounded.or(config.font.as_deref())
+}
+
+impl App {
+    fn new() -> Result<Self> {
+        let mut config = Config::load();
+        crate::i18n::set(config.lang);
+        let mut custom_store = crate::custom::CustomStore::load();
+        let custom_trouble = custom_store.trouble.clone();
+        // The look itself is in the settings, with any change made since.
+        if config.active_custom.as_deref().is_some_and(|id| custom_store.get(id).is_none()) {
+            config.active_custom = None;
+        }
+        custom_store.live = crate::custom::lent_image(&config.theme);
+        custom_store.sweep();
+        let mut state = State::new(config.wide, config.hide_when_idle);
+        state.no_ai = !config.usage;
+        state.ai_off_bar = !config.bar_ai;
+        let (windows, compositor, host) = os::open()?;
+        // Before anything is drawn.
+        crate::theme::set_paper(config.theme.paper() && windows.camera().is_none());
+        crate::theme::set_cute(config.theme.ribbon);
+        crate::theme::set_angel(config.theme.angel);
+        crate::theme::set_accent(config.theme.line);
+        let ui = Ui::new(compositor, windows.scale, moves(&config), font(&config))?;
+        let (screen, picture) = (ui.c.CreateSurfaceBrush()?, ui.c.CreateSurfaceBrush()?);
+        screen.SetStretch(CompositionStretch::Fill)?;
+        picture.SetStretch(CompositionStretch::UniformToFill)?;
+        let middle = CANVAS.0 / 2.0;
+        let main = Shape::new(&ui, CANVAS, middle, IDLE)?;
+        let bubble = Shape::new(&ui, CANVAS, middle, (PILL, PILL))?;
+        let root = ui.c.CreateContainerVisual()?;
+        root.SetSize(ui.v2(CANVAS))?;
+        // The bubble waits behind the main pill and slides out from under it.
+        root.Children()?.InsertAtTop(&bubble.root)?;
+        root.Children()?.InsertAtTop(&main.root)?;
+        host.show(&root)?;
+        let gear = ui.still((PILL, PILL), |c| icon(c, &icons::GEAR, (PILL / 2.0, PILL / 2.0), 22.0, 0.85))?;
+        bubble.pinned.Children()?.InsertAtTop(&gear.visual)?;
+        let seam = ui.layer((1.0, 1.0), |_| Ok(()))?;
+        main.content.Children()?.InsertAtTop(&seam.visual)?;
+        let extras = Extras::new(&ui, &main)?;
+        let extras_right = Extras::new(&ui, &main)?;
+        Ok(Self {
+            extras,
+            extras_right,
+            dressed: false,
+            cover_art: None,
+            battery: None,
+            events: sources::connect(host.waker(&windows)),
+            player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
+            chat: sources::voice::start((26.0 * windows.scale) as u32, &config.discord_app).ok(),
+            waiting: false,
+            trouble: guide::pretended(),
+            step: None,
+            gone: false,
+            levels: Levels::start(),
+            notices: notices::Notices::start(config.notify.clone(), (ICON * windows.scale) as u32),
+            shades: config.theme.shades(),
+            ui, windows, main, bubble, screen, picture,
+            #[cfg(windows)]
+            pane: None,
+            views: Views::default(),
+            state,
+            saved_config: config.clone(),
+            config,
+            pending: vec![],
+            shown: None,
+            opened: None,
+            camera: None,
+            #[cfg(target_os = "macos")]
+            looking: LOOK,
+            hover: false,
+            keys: None,
+            pressed: false,
+            spent: false,
+            fullscreen: false,
+            pull: Pull::default(),
+            press: None,
+            lean: 0.0,
+            edge: Edge::default(),
+            usual: 0.0,
+            power: power::Power::default(),
+            held: None,
+            tight: false,
+            beat: 0,
+            pet: None,
+            mind: Mind::default(),
+            perch: None,
+            petted: false,
+            visits: 0,
+            errand: Errand::default(),
+            settings: None,
+            updates: Default::default(),
+            seen: None,
+            behind: None,
+            behind_settings: None,
+            trimming: false,
+            trimmed: Instant::now(),
+            loaded: None,
+            rested: 0.0,
+            drawn: (0.0, 0.0, 0.0),
+            area: (0.0, 0.0, 0.0),
+            start_x: 0.0,
+            parked: None,
+            later: vec![],
+            hushed: None,
+            taken: vec![],
+            gear,
+            seam,
+            ruled: 0.0,
+            geared: false,
+            lit: false,
+            config_watch: None,
+            fav_sync: FavouriteSync::default(),
+            save_trouble: None,
+            watch_trouble: None,
+            disconnect_trouble: [None, None, None],
+            custom_store,
+            studio_draft: None,
+            studio_base: None,
+            studio_shades: [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0)],
+            custom_trouble,
+            host,
+        })
+    }
+
+    /// Reads the picture for the bar, if the icon is one.
+    fn load_icon(&mut self) {
+        self.extras.set_picture(None);
+        if std::path::Path::new(&self.config.bar_icon).is_absolute() {
+            sources::picture::open_icon(self.config.bar_icon.clone());
+        }
+    }
+
+    /// Wakes at the next minute, only while the time or date is on the bar.
+    fn clock(&self) {
+        if self.config.bar_clock || self.config.bar_date {
+            self.start(Timer::Clock, Duration::from_secs(60 - ai::now().rem_euclid(60) as u64));
+        } else {
+            self.stop(Timer::Clock);
+        }
+    }
+
+    /// Brings the user's own things up to date.
+    fn extras(&mut self) -> Result<()> {
+        let c = &self.config;
+        let mut parts = vec![];
+        if std::path::Path::new(&c.bar_icon).is_absolute() {
+            parts.extend(self.extras.picture());
+        } else if !c.bar_icon.is_empty() {
+            parts.push(Part::Text(c.bar_icon.clone()));
+        }
+        if c.bar_date {
+            parts.push(Part::Date(crate::views::date()));
+        }
+        if c.bar_clock {
+            parts.push(Part::Time(crate::views::time()));
+        }
+        if let Some((level, plugged)) = self.battery.filter(|_| c.bar_battery) {
+            parts.push(Part::Battery { level, plugged });
+        }
+        let todo = self.views.todo.as_ref().filter(|_| c.bar_tasks && c.todo_card);
+        if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
+            parts.push(Part::Tasks(left));
+        }
+        let mut sizes = vec![];
+        for part in &parts {
+            sizes.push(extras::wide(&self.ui, part)?);
+        }
+        // Split round a camera, some go to its other side.
+        let mut right = vec![];
+        if self.split() {
+            right = parts.split_off(extras::halve(&sizes));
+        } else {
+            parts.truncate(extras::fit(&sizes, self.room()));
+        }
+        self.extras.set(&self.ui, parts)?;
+        self.extras_right.set(&self.ui, right)
+    }
+
+    /// What music, AI, a bubble and the pet leave free on a bar that is not split.
+    fn room(&mut self) -> f32 {
+        let view = self.state.view();
+        let (music, ai) = self.parts(view);
+        let bubble = if let View::Bar { bubble, .. } = view { bubble } else { None };
+        // What opens is as wide as the bar, with the gear where a bubble is. The
+        // bar is in the middle, so what is at one end counts for both.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(PILL, |a| a.ball());
+        CANVAS.0 - music - ai - self.pet_room() - (GAP + ball + GAP) * 2.0
+    }
+
+    /// Whether `x`, from the left end of the closed bar, is on the tasks count.
+    fn on_tasks(&mut self, view: View, x: f32) -> bool {
+        if !self.split() {
+            return self.extras.on_tasks(x);
+        }
+        if self.pad(view) == 0.0 {
+            return false;
+        }
+        let right = self.size(view).0 - self.den(view) - self.extras_right.width();
+        self.extras.on_tasks(x) || self.extras_right.on_tasks(x - right)
+    }
+
+    /// Widths of the music and AI parts of the wide bar.
+    fn parts(&mut self, view: View) -> (f32, f32) {
+        let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
+        let mut wide = |on: bool, kind| {
+            let part = self.views.get(kind).filter(|_| on);
+            part.map_or(0.0, |a| a.size(Form::Bar(0.0)).0)
+        };
+        (wide(music, Kind::Music), wide(ai, Kind::Ai))
+    }
+
+    /// How long each side of the split bar is, left and right of the camera.
+    fn wings(&mut self, view: View) -> (f32, f32) {
+        let pad = self.pad(view);
+        let (one, other) = self.base_wings(view);
+        (one + pad, other + pad)
+    }
+
+    /// What each side of a split bar grows by for the user's own things: both
+    /// alike, so it stays balanced. Nothing when they would not fit.
+    fn pad(&mut self, view: View) -> f32 {
+        let Some(camera) = self.camera.filter(|_| self.split()) else { return 0.0 };
+        let View::Bar { bubble, .. } = view else { return 0.0 };
+        let pad = self.extras.width().max(self.extras_right.width());
+        let (one, other) = self.base_wings(view);
+        // The pet is at the right end, and a bubble hangs off it.
+        let ball = bubble.and_then(|k| self.views.get(k)).map_or(0.0, |a| GAP + a.ball());
+        let room = (CANVAS.0 - camera.width) / 2.0 - one.max(other + self.pet_room() + ball);
+        if pad <= room { pad } else { 0.0 }
+    }
+
+    /// The two sides with only music and AI on them. With something on both,
+    /// they are as long as each other.
+    fn base_wings(&mut self, view: View) -> (f32, f32) {
+        let View::Bar { music, ai, .. } = view else { return (0.0, 0.0) };
+        if !self.config.split_long {
+            let each = match (music, ai) {
+                (true, true) => WING,
+                (false, false) => 0.0,
+                _ => WING_ALONE,
+            };
+            return (each, each);

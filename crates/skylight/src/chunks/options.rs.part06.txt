@@ -1,0 +1,250 @@
+﻿                        c.theme.tint = from_hsv(shade.0, shade.1, shade.2);
+                    }
+                    Slide::LineHue | Slide::LineRich => {
+                        let shade = &mut self.shades[1];
+                        *shade = match what {
+                            // White has no hue to show, so it gets some richness first.
+                            Slide::LineHue => ((to as f32 / 360.0).min(0.999), if shade.1 < 0.08 { 0.9 } else { shade.1 }, 1.0),
+                            _ => (shade.0, part, 1.0),
+                        };
+                        c.theme.line = from_hsv(shade.0, shade.1, shade.2);
+                    }
+                }
+            }
+            Pick::Choose(Which::Style, i) => c.notch = i == 1,
+            Pick::Choose(Which::Corner, i) => c.theme.corner = CORNERS[i],
+            Pick::Choose(Which::NotchLayout, i) => c.notch_split = i == 1,
+            Pick::Choose(Which::SplitLength, i) => c.split_long = i == 1,
+            Pick::Choose(Which::Animations, i) => c.motion = MOTIONS[i],
+            Pick::Choose(Which::Swipe, i) => c.single = i == 0,
+            Pick::Choose(Which::Hide, i) => c.hide = HIDING[i],
+            Pick::Choose(Which::Shape(n), i) => {
+                if let Some(d) = bluetooth::worn().get(n as usize) {
+                    let look = (Thing::Buds(BUDS[i]), c.look_of(d).1);
+                    c.looks.retain(|l| l.0 != d.name);
+                    c.looks.push((d.name.clone(), look));
+                }
+            }
+            Pick::Choose(Which::Tone(n), i) => {
+                if let Some(d) = bluetooth::worn().get(n as usize) {
+                    let look = (c.look_of(d).0, Tone::ALL[i]);
+                    c.looks.retain(|l| l.0 != d.name);
+                    c.looks.push((d.name.clone(), look));
+                }
+            }
+            Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
+            Pick::Choose(Which::Font, i) => c.font = FONTS[i].1.map(Into::into),
+            Pick::Choose(Which::Language, i) => c.lang = LANGS[i],
+            Pick::Picture => picture::choose(c.theme.slot()),
+            Pick::NoPicture => {
+                let slot = c.theme.slot();
+                if let Some(path) = c.theme.pictures[slot].take() {
+                    picture::forget(&path, slot);
+                }
+                c.theme.centre(slot);
+                if c.theme.back == Back::Picture && c.theme.art().is_none() {
+                    c.active_custom = None;
+                    self.loaded = None;
+                    c.theme.apply(0);
+                    self.shades = c.theme.shades();
+                }
+            }
+            Pick::Key(which, keys) => {
+                c.keys[which] = keys;
+                self.set_keys();
+            }
+            // Shortcuts would act instead of being recorded.
+            Pick::Listen => keys::clear(self.windows.input, c.keys.len()),
+            Pick::Quiet => self.set_keys(),
+            Pick::Fullscreen => c.fullscreen ^= true,
+            Pick::Edge => c.edge ^= true,
+            Pick::Alerts => c.alerts ^= true,
+            Pick::Stretchy => c.stretchy ^= true,
+            Pick::Pet(pet) => c.pet = pet,
+            Pick::Visits => c.visits ^= true,
+            Pick::VisitDone => c.visit_done ^= true,
+            Pick::VisitNotice => c.visit_notice ^= true,
+            Pick::Power => c.power ^= true,
+            Pick::Devices => c.devices ^= true,
+            Pick::Focus => c.focus_card ^= true,
+            Pick::Todo => c.todo_card ^= true,
+            Pick::BarClock => c.bar_clock ^= true,
+            Pick::BarDate => c.bar_date ^= true,
+            Pick::BarAi => {
+                c.bar_ai ^= true;
+                self.state.ai_off_bar = !c.bar_ai;
+            }
+            Pick::BarBattery => c.bar_battery ^= true,
+            Pick::BarTasks => c.bar_tasks ^= true,
+            Pick::Choose(Which::BarIcon, i) => c.bar_icon = EMOJI.get(i).copied().unwrap_or_default().into(),
+            Pick::PasteIcon => match window::clipboard(self.windows.input).as_deref().and_then(short) {
+                Some(text) => c.bar_icon = text,
+                None => trouble = Some(tr("Copy one first: up to 16 characters, no spaces").into()),
+            },
+            Pick::IconPicture => picture::choose_icon(),
+            Pick::NoIcon => c.bar_icon.clear(),
+            Pick::Hush => c.quiet_break ^= true,
+            Pick::Lyrics => c.lyrics ^= true,
+            Pick::LyricsBeside => c.lyrics_beside ^= true,
+            Pick::MatchArt => c.match_art ^= true,
+            Pick::Snow => c.theme.snow ^= true,
+            Pick::Tree => c.theme.tree ^= true,
+            Pick::Ribbon => c.theme.ribbon ^= true,
+            Pick::Angel => c.theme.angel ^= true,
+            Pick::Wide => {
+                c.wide ^= true;
+                self.state.wide = c.wide;
+            }
+            Pick::Idle => {
+                c.hide_when_idle ^= true;
+                self.state.quiet = c.hide_when_idle && self.settings.is_none();
+            }
+            Pick::Private => c.private ^= true,
+            Pick::Replies => {
+                c.replies ^= true;
+                if let Some(view) = self.views.ai.as_mut().filter(|_| !c.replies) {
+                    view.forget_replies();
+                }
+            }
+            Pick::Usage => {
+                c.usage ^= true;
+                self.state.no_ai = !c.usage;
+            }
+            Pick::Numbers => {
+                c.numbers ^= true;
+                if let Some(view) = &mut self.views.ai {
+                    view.numbers = c.numbers;
+                }
+            }
+            Pick::Keys => {
+                c.shortcuts ^= true;
+                self.set_keys();
+            }
+            Pick::App(app) => {
+                if c.notify.contains(&app) { c.notify.retain(|n| *n != app) } else { c.notify.push(app) }
+                self.notices.allow(c.notify.clone());
+            }
+            Pick::Plugin(id, command) => trouble = plugins::switch(&id, command).err().map(|e| e.to_string()),
+            Pick::PluginSite(address) => launch::web(&address),
+            Pick::StoreAgain => store::read(false, true),
+            Pick::Install(id, command) => store::install(&id, &command),
+            Pick::Uninstall(id) => {
+                trouble = store::remove(&id).err().map(|e| e.to_string());
+                self.sync_plugins()?;
+            }
+            Pick::PluginNews => c.plugin_news ^= true,
+            Pick::PluginAuto => c.plugin_auto ^= true,
+            Pick::PluginFolder => {
+                let folder = plugins::folder();
+                let _ = std::fs::create_dir_all(&folder);
+                // The system opens a folder as it does an address.
+                launch::web(&folder.to_string_lossy());
+            }
+            Pick::Commands => {
+                let failed = connect::set(2, true, !c.commands).err();
+                trouble = failed.map(|e| fill(tr("{} was not changed: {e}"), &[("", &ai::name(ai::AGENT)), ("e", &e)]));
+                if trouble.is_none() {
+                    c.commands ^= true;
+                }
+            }
+            Pick::Tool(i) => {
+                trouble = self.set_tool(i, !self.tool_on(i))?;
+                self.sync_connect()?;
+                if window && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Ai) {
+                    self.fill_menu(Page::Ai, None)?;
+                }
+            }
+            Pick::Calls => {
+                c.calls ^= true;
+                if !c.calls {
+                    self.voice(None)?;
+                    self.call(None)?;
+                }
+            }
+            Pick::Voice => {
+                if let Some(chat) = &self.chat {
+                    self.trouble = guide::pretended();
+                    if sources::voice::linked() && self.trouble.is_none() {
+                        chat.unlink();
+                    } else if self.trouble.is_none() {
+                        chat.link();
+                        self.waiting = true;
+                        show_chat();
+                    }
+                }
+            }
+            Pick::ShowChat => show_chat(),
+            Pick::Guide(step) => {
+                self.go(Some(step));
+                // What went wrong was with a step that is behind now.
+                if window && !step.messages() && self.trouble.as_ref().and_then(Trouble::step).is_some_and(|s| s != step) {
+                    self.trouble = None;
+                }
+                if !window {
+                    return self.open_settings(Page::Talk);
+                }
+            }
+            Pick::Unguide => self.go(None),
+            Pick::Messages => {
+                if !c.notify.iter().any(|a| notices::chat(a)) {
+                    c.notify.push(notices::CHAT.into());
+                }
+                self.notices.allow(c.notify.clone());
+                if self.step == Some(Step::Turn) {
+                    self.go(Some(Step::Popup));
+                }
+            }
+            Pick::ChatSettings => {
+                self.gone = true;
+                launch::web("tg://settings/notifications");
+            }
+            Pick::PasteApp => {
+                let copied = window::clipboard(self.windows.input);
+                match copied.and_then(|text| discord_id(&text)) {
+                    Some(id) => self.adopt(id),
+                    None => trouble = Some(tr("No ID copied yet. Click Copy under Application ID first").into()),
+                }
+            }
+            Pick::RemoveApp => {
+                if let Some(chat) = &self.chat {
+                    chat.unlink();
+                }
+                c.discord_app.clear();
+                (self.waiting, self.trouble) = (false, None);
+            }
+            Pick::CreateApp => {
+                self.gone = true;
+                launch::web(&format!("{}?new_application=true", sources::voice::DEVELOPERS));
+            }
+            Pick::Site => launch::web(sources::voice::DEVELOPERS),
+            Pick::AppPage => {
+                self.gone = true;
+                window::copy(self.windows.input, BACK);
+                launch::web(&app_page(&c.discord_app));
+            }
+            Pick::Popups => {
+                #[cfg(windows)]
+                launch::settings(launch::Place::Notifications);
+                if self.step == Some(Step::Popup) {
+                    self.go(Some(Step::Banner));
+                }
+            }
+            Pick::Start => {
+                c.startup = !autostart::enabled();
+                autostart::set(c.startup);
+            }
+            Pick::Update => self.update_now()?,
+            Pick::Example(thing) => self.status(Status::Example(bluetooth::Device::example(thing)))?,
+            Pick::Search => page = self.settings.as_ref().map_or(page, |s| s.sought().map_or_else(|before| before, |_| Page::Search)),
+            Pick::Later => self.leave_update()?,
+            Pick::Updates => c.updates ^= true,
+            Pick::Sponsor => launch::web(SPONSOR),
+            Pick::Quit => os::quit(),
+        }
+        // A change on top of a custom theme makes it no longer that theme.
+        if !restores && self.config.active_custom == before.active_custom && self.config.theme != before.theme {
+            self.config.active_custom = None;
+        }
+        if window && was == Page::Editor && page != Page::Editor {
+            self.studio_draft = None;
+            self.custom_store.live = crate::custom::lent_image(&self.config.theme);

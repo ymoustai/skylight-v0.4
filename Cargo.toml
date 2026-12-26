@@ -6,7 +6,7 @@ members = ["crates/*"]
 version = "0.8.8"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/COPPSARY/skylight"
+repository = "https://github.com/ymoustai/skylight-v0.4"
 publish = false
 
 [profile.release]

@@ -1,0 +1,250 @@
+﻿            // In the window it looks different.
+            Page::Talk => {
+                let stage = self.stage();
+                let note = if stage == Stage::Offer { tr("Not connected").into() } else { stage.say().0 };
+                let mut rows = vec![
+                    switch(tr("Show calls"), c.calls, Pick::Calls),
+                    Row::new(&sources::voice::name(), End::More, Pick::Chat).note(note),
+                ];
+                rows.extend(self.messages().map(|m| {
+                    let note = m.0.split(['.', 'ã€‚']).next().unwrap_or_default();
+                    Row::new(notices::CHAT, End::More, Pick::Chat).note(note.into())
+                }));
+                rows
+            }
+            _ => vec![],
+        }
+    }
+
+    /// How the app for messages is doing. None on a Mac, which lets no app
+    /// read the notifications of others.
+    fn messages(&self) -> Option<Doing> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        let on = self.config.notify.iter().find(|a| notices::chat(a)).cloned();
+        Some(guide::messages(on, self.notices.heard()))
+    }
+
+    fn timing(&self) -> Row {
+        switch(tr("Show focus timer"), self.config.focus_card, Pick::Focus)
+    }
+
+    fn listing(&self) -> Row {
+        switch(tr("Show to-do list"), self.config.todo_card, Pick::Todo)
+    }
+
+    /// The first page of the quick menu.
+    fn first_rows(&self) -> Vec<Row> {
+        let more = |label, page| Row::new(label, End::More, Pick::Page(page));
+        let mut rows = vec![
+            self.timing(),
+            self.listing(),
+            more(tr("Themes"), Page::Look),
+            more(tr("Music"), Page::Music),
+            more(tr("AI tools"), Page::Ai),
+            more(tr("Notifications"), Page::System),
+            more(tr("Calls"), Page::Talk),
+            Row::new(tr("All settings"), End::More, Pick::Window),
+            Row::new(tr("Quit"), End::Nothing, Pick::Quit),
+        ];
+        rows.splice(0..0, self.update_row());
+        rows
+    }
+
+    /// The quick menu on the island. Everything else is in the window.
+    pub(super) fn fill_menu(&mut self, page: Page, trouble: Option<String>) -> Result<()> {
+        let (title, mut rows) = match page {
+            Page::Look => {
+                let active_custom = self.config.active_custom.as_deref();
+                let now = if active_custom.is_some() { None } else { self.config.theme.preset() };
+                let all = PRESETS.iter().enumerate();
+                let mut rows = vec![Row::new(tr("Customize"), End::More, Pick::Window)];
+                rows.extend(all.map(|(i, p)| {
+                    Row::new(tr(p.name), if now == Some(i) { End::Word(tr_ctx("On", "theme")) } else { End::Nothing }, Pick::Theme(i))
+                }));
+                for ct in &self.custom_store.themes {
+                    let on = active_custom == Some(ct.id.as_str());
+                    rows.push(Row::new(&ct.name, if on { End::Word(tr_ctx("On", "theme")) } else { End::Nothing }, Pick::CustomTheme(ct.id.clone())));
+                }
+                rows.push(Row::new(tr("Custom"), End::More, Pick::OpenStudio));
+                rows.insert(1, switch(tr("Match song artwork"), self.config.match_art, Pick::MatchArt));
+                (tr("Themes"), rows)
+            }
+            Page::Music => (tr("Music"), self.rows(page, trouble)),
+            Page::Ai => (tr("AI tools"), self.rows(page, trouble)),
+            Page::System => (tr("Notifications"), self.rows(page, trouble)),
+            Page::Talk => (tr("Calls"), self.rows(page, trouble)),
+            _ => (tr("Quick settings"), self.first_rows()),
+        };
+        if let Some(note) = &self.save_trouble {
+            rows.insert(0, Row { label: tr("Changes were not saved").into(), note: note.clone(), end: End::Nothing, pick: None });
+        } else if let Some(note) = &self.watch_trouble {
+            rows.insert(0, Row { label: tr("Live reload is off").into(), note: note.clone(), end: End::Nothing, pick: None });
+        }
+        if let Some(menu) = &mut self.views.menu {
+            menu.fill(&self.ui, page, title, rows)?;
+        }
+        Ok(())
+    }
+
+    /// Everything on one page of the window.
+    fn items(&self, page: Page, trouble: Option<String>) -> Vec<Item> {
+        let c = &self.config;
+        let t = &c.theme;
+        let slide = |label, unit, range, at, what| Item::Slide { label, unit, range, at, what };
+        let on = |label: &str, on, pick, note: &str| Item::Row(switch(label, on, pick).note(note.into()));
+        let mut items = vec![Item::Head("")];
+        match page {
+            Page::Look => {
+                items.push(on(tr("Match song artwork"), c.match_art, Pick::MatchArt, tr("While a song is on, its cover colours the island")));
+                items.push(Item::Themes {
+                    active_preset: if c.active_custom.is_some() { None } else { t.preset() },
+                    active_custom: c.active_custom.clone(),
+                    custom: self.custom_store.tiles(),
+                });
+            }
+            Page::Colours => {
+                items.push(Item::Head(tr("Colour")));
+                let [(h, s, v), (line, rich, _)] = self.shades;
+                items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (h * 360.0).round() as u32, Slide::Hue));
+                items.push(slide(tr("Richness"), "%", (0, 100), (s * 100.0).round() as u32, Slide::Rich));
+                items.push(slide(tr("Brightness"), "%", (0, 100), (v / LIGHT * 100.0).round().min(100.0) as u32, Slide::Light));
+                if t.back != Back::Solid {
+                    items.push(Item::Head(if t.back == Back::Glass { tr("Glass") } else { tr("Picture") }));
+                    items.push(slide(tr("Blur"), " px", BLUR, t.blur, Slide::Blur));
+                    items.push(slide(tr("Tint"), "%", COVER, t.cover, Slide::Cover));
+                    items.push(slide(tr("Colour strength"), "%", VIVID, t.vivid, Slide::Vivid));
+                }
+                if t.art().is_some() {
+                    let spot = t.spot();
+                    items.push(slide(tr("Zoom"), "%", ZOOM, spot.zoom, Slide::Zoom));
+                    items.push(slide(tr("Left to right"), "%", (0, 100), spot.across, Slide::Across));
+                    items.push(slide(tr("Top to bottom"), "%", (0, 100), spot.down, Slide::Down));
+                }
+                items.push(Item::Head(tr("Corners")));
+                items.push(Item::Shapes {
+                    options: CORNERS.iter().enumerate().map(|(i, k)| (*k, Pick::Choose(Which::Corner, i))).collect(),
+                    at: t.corner,
+                });
+                if sized(t.corner) {
+                    items.push(slide(tr("Corner size"), " px", ROUND, t.round, Slide::Round));
+                }
+                items.push(Item::Head(tr("Outline")));
+                items.push(slide(tr("Strength"), "%", (0, 100), t.edge, Slide::Edge));
+                items.push(slide(tr("Width"), " px", PEN, t.pen, Slide::Pen));
+                items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
+                items.push(slide(tr("Richness"), "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));
+                items.push(slide(tr("Light from above"), "%", (0, 100), t.shine, Slide::Shine));
+            }
+            Page::Extras => {
+                items.push(Item::Head(tr("Christmas")));
+                items.push(on(tr("Snow globe"), t.snow, Pick::Snow, tr("With any theme. Open, swipe or pull the island to shake it")));
+                items.push(on(tr("Tree and lights"), t.tree, Pick::Tree, tr("With any theme. The trees show while the island is open")));
+                items.push(Item::Head(tr("Ribbon")));
+                items.push(on(tr("Bow and pattern"), t.ribbon, Pick::Ribbon, tr("With any theme. Takes the colour of the outline")));
+                items.push(Item::Head(tr("Angel")));
+                items.push(on(tr("Wings"), t.angel, Pick::Angel, tr("With any theme. The inside turns pearly on a light colour")));
+                items.push(Item::Head(tr("Background picture")));
+                let own = &t.pictures[t.slot()];
+                let name = own.as_deref().map(std::path::Path::new).and_then(|p| p.file_name());
+                let note = trouble.or(name.map(|n| n.to_string_lossy().into_owned()));
+                let note = note.unwrap_or(match t.kit {
+                    Some(_) => tr("This theme's own picture. You can use one of yours instead").into(),
+                    None => tr("Any photo or image. A copy is kept, so you can move the original").into(),
+                });
+                items.push(Item::Row(Row::new(tr("Choose a picture"), End::More, Pick::Picture).note(note)));
+                if own.is_some() {
+                    let label = if t.kit.is_some() { tr("Use the original picture") } else { tr("Remove the picture") };
+                    items.push(Item::Row(Row::new(label, End::Nothing, Pick::NoPicture)));
+                }
+            }
+            Page::Studio => {
+                items.push(Item::StudioBar { back: Page::Look, action: Some((tr("New Theme"), Pick::NewCustom)) });
+                if let Some(note) = trouble.or_else(|| self.custom_trouble.clone()) {
+                    items.push(Item::Row(Row { label: tr("Custom themes").into(), note, end: End::Nothing, pick: None }));
+                }
+                let renaming = self.settings.as_ref().and_then(|s| s.rename_edit.clone());
+                if self.custom_store.themes.is_empty() {
+                    items.push(Item::Head(tr("Your themes")));
+                    items.push(Item::Row(
+                        Row::new(tr("No custom themes yet"), End::Word(tr("Create")), Pick::NewCustom)
+                            .note(tr("A new theme starts from the look you have now").into()),
+                    ));
+                } else {
+                    items.push(Item::Head(tr("Your themes")));
+                    for ct in &self.custom_store.themes {
+                        if let Some((Named::Theme(ref rid), ref draft_name)) = renaming {
+                            if rid == &ct.id {
+                                items.push(Item::RenameField { target: Named::Theme(ct.id.clone()), name: draft_name.clone() });
+                            }
+                        }
+                        let active = c.active_custom.as_deref() == Some(ct.id.as_str());
+                        items.push(Item::CustomRow { theme: ct.clone(), active });
+                    }
+                }
+                items.push(Item::Row(Row::new(tr("Import theme"), End::More, Pick::ImportCustom).note(tr("From a .skytheme file").into())));
+            }
+            Page::Editor => {
+                items.push(Item::StudioBar { back: Page::Studio, action: Some((tr("Save"), Pick::SaveCustom)) });
+                if let Some(note) = trouble.or_else(|| self.custom_trouble.clone()) {
+                    items.push(Item::Row(Row { label: tr("Custom theme").into(), note, end: End::Nothing, pick: None }));
+                }
+                if let Some(draft) = &self.studio_draft {
+                    items.push(Item::Preview(draft.clone()));
+                    let renaming = self.settings.as_ref().and_then(|s| s.rename_edit.clone());
+                    if let Some((Named::Draft, ref draft_name)) = renaming {
+                        items.push(Item::RenameField { target: Named::Draft, name: draft_name.clone() });
+                    } else {
+                        items.push(Item::Row(Row::new(tr("Name"), End::Word(tr("Rename")), Pick::RenameDraft).note(draft.name.clone())));
+                    }
+                    if self.studio_base.as_ref().is_some_and(|base| base != draft) {
+                        items.push(Item::Row(Row::new(tr("Reset changes"), End::Nothing, Pick::ResetCustom)));
+                    }
+                    items.push(Item::Row(Row::new(tr("Export theme"), End::More, Pick::ExportCustom).note(tr("Saved as one file in Downloads, picture included").into())));
+                    items.push(Item::Head(tr("Background")));
+                    let back_row = |label, back| {
+                        let end = if draft.back == back { End::Word(tr_ctx("On", "theme")) } else { End::Nothing };
+                        Item::Row(Row::new(label, end, Pick::CustomBack(back)))
+                    };
+                    items.push(back_row(tr("Solid colour"), Back::Solid));
+                    items.push(back_row(tr("Glass blur"), Back::Glass));
+                    items.push(back_row(tr("Background image"), Back::Picture));
+                    let image_note = draft.image.clone().unwrap_or_else(|| {
+                        tr("PNG, JPG, WebP, or GIF. Copied into Skylight custom-themes storage").into()
+                    });
+                    items.push(Item::Row(Row::new(
+                        if draft.image.is_some() { tr("Change image") } else { tr("Import image") },
+                        End::More,
+                        Pick::ChooseCustomImage,
+                    ).note(image_note)));
+                    if draft.image.is_some() {
+                        items.push(Item::Row(Row::new(tr("Remove image"), End::Nothing, Pick::RemoveCustomImage)));
+                        items.push(slide(tr("Zoom"), "%", ZOOM, draft.spot.zoom, Slide::Zoom));
+                        items.push(slide(tr("Left to right"), "%", (0, 100), draft.spot.across, Slide::Across));
+                        items.push(slide(tr("Top to bottom"), "%", (0, 100), draft.spot.down, Slide::Down));
+                    }
+                    items.push(Item::Head(tr("Colour")));
+                    let [(h, s, v), (line, rich, _)] = self.studio_shades;
+                    items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (h * 360.0).round() as u32, Slide::Hue));
+                    items.push(slide(tr("Richness"), "%", (0, 100), (s * 100.0).round() as u32, Slide::Rich));
+                    items.push(slide(tr("Brightness"), "%", (0, 100), (v / LIGHT * 100.0).round().min(100.0) as u32, Slide::Light));
+                    if draft.back != Back::Solid {
+                        items.push(Item::Head(if draft.back == Back::Glass { tr("Glass") } else { tr("Image") }));
+                        items.push(slide(tr("Blur"), " px", BLUR, draft.blur, Slide::Blur));
+                        items.push(slide(tr("Tint"), "%", COVER, draft.cover, Slide::Cover));
+                        items.push(slide(tr("Colour strength"), "%", VIVID, draft.vivid, Slide::Vivid));
+                    }
+                    items.push(Item::Head(tr("Shape")));
+                    items.push(Item::Shapes {
+                        options: CORNERS.iter().map(|k| (*k, Pick::CustomCorner(*k))).collect(),
+                        at: draft.corner,
+                    });
+                    if sized(draft.corner) {
+                        items.push(slide(tr("Corner size"), " px", ROUND, draft.round, Slide::Round));
+                    }
+                    items.push(Item::Head(tr("Outline")));
+                    items.push(slide(tr("Strength"), "%", (0, 100), draft.edge, Slide::Edge));
+                    items.push(slide(tr("Width"), " px", PEN, draft.pen, Slide::Pen));
+                    items.push(slide(tr("Hue"), "\u{b0}", (0, 360), (line * 360.0).round() as u32, Slide::LineHue));
+                    items.push(slide(tr("Richness"), "%", (0, 100), (rich * 100.0).round() as u32, Slide::LineRich));

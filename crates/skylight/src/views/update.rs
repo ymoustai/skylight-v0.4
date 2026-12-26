@@ -39,21 +39,21 @@ fn words(state: State, able: bool) -> (String, String, Option<&'static str>) {
     let own = Version::own();
     match state {
         State::Found(v) if able => (
-            named("Skylight {} is available", v),
+            named("Windows Island {} is available", v),
             named("You have {}. Your settings stay", own),
             Some(tr("Update")),
         ),
-        State::Found(v) => (named("Skylight {} is available", v), named("You have {}", own), Some(tr("Open page"))),
+        State::Found(v) => (named("Windows Island {} is available", v), named("You have {}", own), Some(tr("Open page"))),
         State::Loading(v) => {
-            (named("Getting Skylight {}", v), tr("The island closes and opens again by itself").into(), None)
+            (named("Getting Windows Island {}", v), tr("The island closes and opens again by itself").into(), None)
         }
         State::Failed(v) => (
-            named("Skylight {} was not installed", v),
+            named("Windows Island {} was not installed", v),
             tr("You can download it yourself instead").into(),
             Some(tr("Open page")),
         ),
         // Not shown, but every state says something.
-        _ => (named("Skylight {}", own), tr("This is the newest version").into(), None),
+        _ => (named("Windows Island {}", own), tr("This is the newest version").into(), None),
     }
 }
 
