@@ -321,7 +321,20 @@ impl Config {
         let base = crate::boot::folder();
         #[cfg(target_os = "linux")]
         let base = crate::boot::folder("XDG_CONFIG_HOME", ".config");
-        base.join("Skylight").join("settings.txt")
+        #[cfg(windows)]
+        let folder = "Windows Island";
+        #[cfg(not(windows))]
+        let folder = "Skylight";
+        let path = base.join(folder).join("settings.txt");
+        #[cfg(windows)]
+        if !path.exists() {
+            let old = base.join("Skylight").join("settings.txt");
+            if old.is_file() {
+                if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+                let _ = fs::copy(old, &path);
+            }
+        }
+        path
     }
 
     pub fn load() -> Self {

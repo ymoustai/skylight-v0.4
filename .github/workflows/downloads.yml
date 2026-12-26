@@ -29,7 +29,7 @@ jobs:
       - name: Write checksums
         shell: powershell
         run: |
-          $files = @('target/SkylightSetup.exe', 'target/skylight.zip')
+          $files = @('target/WindowsIslandSetup.exe', 'target/windows-island.zip')
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $([IO.Path]::GetFileName($file))"
@@ -39,8 +39,8 @@ jobs:
         with:
           name: windows-release
           path: |
-            target/SkylightSetup.exe
-            target/skylight.zip
+            target/WindowsIslandSetup.exe
+            target/windows-island.zip
             target/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -66,4 +66,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Windows Island $version" \
             --notes "Windows release. The installer and portable ZIP are listed with SHA256 checksums." \
-            SkylightSetup.exe skylight.zip SHA256SUMS.txt
+            WindowsIslandSetup.exe windows-island.zip SHA256SUMS.txt

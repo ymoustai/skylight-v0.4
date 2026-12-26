@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-const PIPE: &str = r"\\.\pipe\skylight";
+const PIPE: &str = r"\\.\pipe\windows-island";
 
 /// Delivers one line and returns the connection.
 pub fn open(message: &str) -> Option<std::fs::File> {

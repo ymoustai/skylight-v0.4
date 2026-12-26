@@ -23,7 +23,7 @@ pub const WM_AGAIN: u32 = WM_APP + 1;
 /// Asks the island that already runs to open its settings.
 pub fn call_running() {
     unsafe {
-        let Ok(window) = FindWindowW(w!("SkylightInput"), None) else { return };
+        let Ok(window) = FindWindowW(w!("WindowsIslandInput"), None) else { return };
         let mut pid = 0;
         GetWindowThreadProcessId(window, Some(&mut pid));
         // Only the program the user just started may bring a window to the front.
@@ -138,17 +138,17 @@ impl Windows {
                     ..Default::default()
                 })
             };
-            register(w!("SkylightVisual"), Some(pass_through));
-            register(w!("SkylightInput"), proc);
+            register(w!("WindowsIslandVisual"), Some(pass_through));
+            register(w!("WindowsIslandInput"), proc);
 
             let common = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
             let visual = CreateWindowExW(
                 common | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT,
-                w!("SkylightVisual"), w!("Windows Island"), WS_POPUP,
+                w!("WindowsIslandVisual"), w!("Windows Island"), WS_POPUP,
                 0, 0, 1, 1, None, None, Some(instance), None,
             )?;
             let input = CreateWindowExW(
-                common, w!("SkylightInput"), w!("Skylight Input"), WS_POPUP,
+                common, w!("WindowsIslandInput"), w!("Windows Island Input"), WS_POPUP,
                 0, 0, 1, 1, None, None, Some(instance), None,
             )?;
             // Alpha 1 is invisible but still receives the mouse.

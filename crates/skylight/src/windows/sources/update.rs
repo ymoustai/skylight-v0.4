@@ -9,7 +9,7 @@ use windows::core::{w, Owned};
 use windows::Win32::Security::Cryptography::*;
 use windows::Win32::System::Registry::*;
 
-pub const SETUP: &str = "SkylightSetup.exe";
+pub const SETUP: &str = "WindowsIslandSetup.exe";
 
 /// False for a copy that no setup put there, such as one just built.
 pub fn installed() -> bool {
@@ -18,7 +18,7 @@ pub fn installed() -> bool {
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Skylight")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Windows Island")
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -27,7 +27,7 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 pub fn folder() -> PathBuf {
-    std::env::temp_dir().join("skylight-update")
+    std::env::temp_dir().join("windows-island-update")
 }
 
 pub fn sum(file: &Path) -> Result<String> {

@@ -331,8 +331,8 @@ fn under(all: &mut [u8], w: usize, part: &[u8], pw: usize, (x, y): (usize, usize
 /// the desktop last.
 fn windows(area: RECT, pane: Pane) -> impl Iterator<Item = Place> {
     // The shadow of the settings is the lowest part of them.
-    let own = match pane { Pane::Island => w!("SkylightVisual"), Pane::Settings => w!("SkylightSettingsShadow") };
-    let (own, input) = unsafe { (FindWindowW(own, None).ok(), FindWindowW(w!("SkylightInput"), None).ok()) };
+    let own = match pane { Pane::Island => w!("WindowsIslandVisual"), Pane::Settings => w!("WindowsIslandSettingsShadow") };
+    let (own, input) = unsafe { (FindWindowW(own, None).ok(), FindWindowW(w!("WindowsIslandInput"), None).ok()) };
     let first = unsafe { own.map_or_else(|| GetTopWindow(None), |w| GetWindow(w, GW_HWNDNEXT)) }.ok();
     std::iter::successors(first, |w| unsafe { GetWindow(*w, GW_HWNDNEXT) }.ok())
         .take(WINDOWS)
@@ -437,7 +437,7 @@ mod tests {
         // Threads of Windows still need it when this one ends.
         unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
         // Above all others but an island that runs, which looks only below itself.
-        let top = unsafe { FindWindowW(w!("SkylightVisual"), None) }.unwrap_or(HWND_TOPMOST);
+        let top = unsafe { FindWindowW(w!("WindowsIslandVisual"), None) }.unwrap_or(HWND_TOPMOST);
         let open = |kind| unsafe {
             let (style, more) = (WS_POPUP | WS_VISIBLE | WINDOW_STYLE(kind), WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
             let window = CreateWindowExW(more, w!("STATIC"), None, style, 300, 300, 800, 1000, None, None, None, None).unwrap();

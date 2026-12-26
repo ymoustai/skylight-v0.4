@@ -64,8 +64,8 @@ impl Frame {
                     ..Default::default()
                 })
             };
-            class(w!("SkylightSettings"), proc);
-            class(w!("SkylightSettingsShadow"), Some(nothing));
+            class(w!("WindowsIslandSettings"), proc);
+            class(w!("WindowsIslandSettingsShadow"), Some(nothing));
             let px = |v: f32| (v * ui.scale).round() as i32;
             let (w, h) = (px(size.0), px(size.1));
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -74,12 +74,12 @@ impl Frame {
             let title = HSTRING::from(tr("Windows Island settings"));
             let shadow = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                w!("SkylightSettingsShadow"), &title, WS_POPUP,
+                w!("WindowsIslandSettingsShadow"), &title, WS_POPUP,
                 x - px(SHADOW), y - px(SHADOW), px(large.0), px(large.1), None, None, Some(instance), None,
             )?;
             // A window stays above the one it belongs to.
             let window = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW, w!("SkylightSettings"), &title,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW, w!("WindowsIslandSettings"), &title,
                 WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, x, y, w, h, Some(shadow), None, Some(instance), None,
             )?;
             // Clicks beside the round corners belong to what is there. The glass

@@ -68,6 +68,18 @@ impl Answer {
         unsafe { WinHttpQueryHeaders(self.request.0, what, None, to, &mut size, std::ptr::null_mut())? };
         Ok(status)
     }
+
+    fn retry_after(&self) -> Option<u64> {
+        let mut size = 0u32;
+        let name = w!("Retry-After");
+        let first = unsafe { WinHttpQueryHeaders(self.request.0, WINHTTP_QUERY_CUSTOM, name, None, &mut size, std::ptr::null_mut()) };
+        if first.is_ok() || size < 2 || size > 1024 { return None; }
+        let mut value = vec![0u16; size as usize / 2];
+        unsafe {
+            WinHttpQueryHeaders(self.request.0, WINHTTP_QUERY_CUSTOM, name, Some(value.as_mut_ptr().cast()), &mut size, std::ptr::null_mut()).ok()?;
+        }
+        String::from_utf16_lossy(&value).trim_matches('\0').trim().parse().ok()
+    }
 }
 
 pub(super) fn ask(host: &str, path: &str, form: Option<String>) -> Result<Vec<u8>> {
@@ -85,7 +97,7 @@ pub(super) fn ask(host: &str, path: &str, form: Option<String>) -> Result<Vec<u8
 }
 
 /// Any method, with a bearer token or a form. Gives the status and the body.
-pub fn call(method: &str, host: &str, path: &str, bearer: Option<&str>, form: Option<&str>) -> Result<(u32, Vec<u8>)> {
+pub fn call(method: &str, host: &str, path: &str, bearer: Option<&str>, form: Option<&str>) -> Result<(u32, Vec<u8>, Option<u64>)> {
     unsafe {
         let session = Handle::own(WinHttpOpen(
             w!("island-client/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0,
@@ -114,11 +126,12 @@ pub fn call(method: &str, host: &str, path: &str, bearer: Option<&str>, form: Op
         WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
         let answer = Answer { request, _server: server, _session: session };
         let status = answer.status()?;
+        let retry_after = (status == 429).then(|| answer.retry_after()).flatten();
         let (mut body, mut part) = (vec![], [0u8; 8192]);
         loop {
             let read = answer.read(&mut part)?;
             if read.is_empty() || body.len() > 1 << 20 {
-                return Ok((status, body));
+                return Ok((status, body, retry_after));
             }
             body.extend_from_slice(read);
         }

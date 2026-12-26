@@ -21,7 +21,7 @@ pub fn main() -> Result<()> {
         return Ok(());
     }
     unsafe {
-        let _single = CreateMutexW(None, true, w!("SkylightSingleInstance"))?;
+        let _single = CreateMutexW(None, true, w!("WindowsIslandSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             // After a restart the old process may still be on its way out.
             let again = std::env::args().any(|a| a == app::AGAIN);

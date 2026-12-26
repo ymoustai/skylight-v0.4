@@ -6,13 +6,12 @@
 
 **A lightweight, native island for the top of your Windows 11 desktop.**
 
-[![Latest release](https://img.shields.io/github/v/release/ymoustai/skylight-v0.4?label=release)](https://github.com/ymoustai/skylight-v0.4/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/ymoustai/windows-island?label=release)](https://github.com/ymoustai/windows-island/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![System](https://img.shields.io/badge/runs%20on-Windows%2011-informational)
 
 [Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing)
 
-<a href="https://www.producthunt.com/products/skylight-5?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-skylight-5"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1379889&theme=neutral&period=daily" alt="Skylight, #3 Product of the Day on Product Hunt" width="250" height="54"></a>
 
 <img src="docs/images/desktop.jpg" alt="A desktop with the open island at the top, showing a song, its controls and the volume" width="820">
 
@@ -50,25 +49,25 @@ It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10
 
 | | Windows |
 |---|---|
-| **Installer** | [SkylightSetup.exe][exe] |
-| **Portable** | [skylight.zip][zip], with scripts |
+| **Installer** | [WindowsIslandSetup.exe][exe] |
+| **Portable** | [windows-island.zip][zip], with scripts |
 | **Needs** | Windows 11 |
 | **Processor** | Intel or AMD, 64-bit |
 | **Guide** | [Windows guide](docs/windows.md) |
 
-[All releases](https://github.com/ymoustai/skylight-v0.4/releases) · [Checksums][sums]
+[All releases](https://github.com/ymoustai/windows-island/releases) · [Checksums][sums]
 
 ## Install
 
 ### Windows
 
-Open [SkylightSetup.exe][exe]. No administrator rights needed. Windows may warn you, because the
+Open [WindowsIslandSetup.exe][exe]. No administrator rights needed. Windows may warn you, because the
 programs are not signed.
 
 [Full Windows guide](docs/windows.md): scripts, updating, removing, problems
 
 > [!NOTE]
-> Skylight asks before connecting to an AI tool for the first time. If you choose **Connect**,
+> Windows Island asks before connecting to an AI tool for the first time. If you choose **Connect**,
 > it saves a copy of the tool's settings, then adds a few entries.
 > [What it adds, and how to turn it off](docs/ai-tools.md#connecting).
 
@@ -134,7 +133,7 @@ notifications that Windows keeps points to. Nothing is sent anywhere.
 **Plugins.** These are programs made by others, which can read your files and use the internet. None runs
 until you turn it on. [What to know before you do](docs/plugins.md#is-it-safe)
 
-**Browsing plugins.** When you open "Browse plugins", Skylight gets the public list, the logos, and what you install
+**Browsing plugins.** When you open "Browse plugins", Windows Island gets the public list, the logos, and what you install
 from GitHub. While something from the list is installed and on, it gets the list once a day to look for new versions. Turn that off
 in the settings. As with any download, GitHub sees your internet address. Nothing else is sent.
 
@@ -155,8 +154,8 @@ You need [Rust](https://rustup.rs), and:
 | The MSVC toolchain and the Windows 11 SDK |
 
 ```sh
-git clone https://github.com/ymoustai/skylight-v0.4.git
-cd skylight-v0.4
+git clone https://github.com/ymoustai/windows-island.git
+cd windows-island
 cargo build --release --workspace
 ```
 
@@ -166,7 +165,7 @@ build, where things are, and how a release is made.
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells how.
-[Report a bug or share an idea](https://github.com/ymoustai/skylight-v0.4/issues/new/choose), but report
+[Report a bug or share an idea](https://github.com/ymoustai/windows-island/issues/new/choose), but report
 security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
@@ -177,8 +176,8 @@ beside them in `crates/skylight/assets`.
 The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/skylight/assets/themes` and
 shown in `docs/images`, are not under the MIT License. They belong to their owners.
 
-Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
+Names and marks of other products belong to their owners. Windows Island is not made or endorsed by them.
 
-[exe]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/SkylightSetup.exe
-[zip]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/skylight.zip
-[sums]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/SHA256SUMS.txt
+[exe]: https://github.com/ymoustai/windows-island/releases/latest/download/WindowsIslandSetup.exe
+[zip]: https://github.com/ymoustai/windows-island/releases/latest/download/windows-island.zip
+[sums]: https://github.com/ymoustai/windows-island/releases/latest/download/SHA256SUMS.txt

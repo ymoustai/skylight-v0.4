@@ -1,6 +1,6 @@
-# Skylight on Windows
+# Windows Island on Windows
 
-[← Back to the README](../README.md) · [macOS](macos.md) · [Linux](linux.md) · [User guide](guide.md)
+[← Back to the README](../README.md) · [User guide](guide.md)
 
 - [What it needs](#what-it-needs)
 - [Install](#install)
@@ -19,18 +19,18 @@ Windows 11 on a 64-bit Intel or AMD computer. No administrator rights.
 
 ### With the setup
 
-1. Download [SkylightSetup.exe](https://github.com/COPPSARY/skylight/releases/latest/download/SkylightSetup.exe) and open it.
+1. Download [WindowsIslandSetup.exe](https://github.com/ymoustai/windows-island/releases/latest/download/WindowsIslandSetup.exe) and open it.
 2. Windows may warn you, because the programs are not signed. Choose **More info**, then **Run anyway**.
-3. Choose whether it opens when you sign in, and whether to add the `sky` command to terminals.
+3. Choose whether it opens when you sign in, and whether to add the `wi` command to terminals.
 
 ### With scripts
 
-1. Download [skylight.zip](https://github.com/COPPSARY/skylight/releases/latest/download/skylight.zip) and unpack all of it.
+1. Download [windows-island.zip](https://github.com/ymoustai/windows-island/releases/latest/download/windows-island.zip) and unpack all of it.
 2. Double-click `Install`.
 3. Keep the folder: `uninstall.ps1` in it removes the island again.
 
-To check a download, compare what `Get-FileHash SkylightSetup.exe` prints with
-[SHA256SUMS.txt](https://github.com/COPPSARY/skylight/releases/latest/download/SHA256SUMS.txt).
+To check a download, compare what `Get-FileHash WindowsIslandSetup.exe` prints with
+[SHA256SUMS.txt](https://github.com/ymoustai/windows-island/releases/latest/download/SHA256SUMS.txt).
 
 ## Update
 
@@ -43,8 +43,8 @@ You can also start it yourself, or turn the daily look off, under **General** in
 Versions up to 0.8.7 cannot do this. Install the newer version once the same way as the first time,
 which also works for any later version. Your settings stay.
 
-Skylight was called Dynamic Islet before. Installing it replaces that version and keeps your
-settings. The command for builds and tests is now `sky`.
+Windows Island was called Dynamic Islet before. Installing it replaces that version and keeps your
+settings. The command for builds and tests is `wi`.
 
 ## Open at sign-in
 
@@ -62,23 +62,23 @@ Either way, what it added to other tools' settings goes too.
 
 | What | Where |
 |---|---|
-| Programs | `%LOCALAPPDATA%\Skylight` |
-| Settings | `%APPDATA%\Skylight\settings.txt` |
+| Programs | `%LOCALAPPDATA%\Windows Island` |
+| Settings | `%APPDATA%\Windows Island\settings.txt` |
 
 ## Problems
 
 | What you see | What to do |
 |---|---|
-| The setup says Skylight is still open | Right-click the island, choose **Quit**, and try again |
+| The setup says Windows Island is still open | Right-click the island, choose **Quit**, and try again |
 | The island is gone | It hides over app windows. Rest the pointer on the middle of the top edge, or press Ctrl+Alt+I. **Auto hide** is under **Island** in the settings |
 | An update was not installed | The version you had is kept. Click **Open page**, download the setup and open it |
-| `sky` is not found | Open a new terminal. In the setup, its box has to be ticked |
+| `wi` is not found | Open a new terminal. In the setup, its box has to be ticked |
 | Nothing moves | Animations are switched off in Windows. Set **Animations** to **On**, under **Island** |
 | It is missing from screenshots | Turn off **Hide from screenshots and sharing**, under **General** |
 | A shortcut does nothing | Another app may use it. **Shortcuts** in the settings says so, and changes it |
 | Messages of a chat app do not show | See [Messages from a chat app](guide.md#messages-from-a-chat-app) |
 
-Something else? [Open an issue](https://github.com/COPPSARY/skylight/issues/new/choose).
+Something else? [Open an issue](https://github.com/ymoustai/windows-island/issues/new/choose).
 
 ## Build it yourself
 

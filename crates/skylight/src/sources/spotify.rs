@@ -1,5 +1,5 @@
 //! Spotify's Web API: what plays on any of the account's devices, and Liked Songs.
-//! Off until a Client ID is in %APPDATA%\Skylight\spotify-id.txt.
+//! Off until a Client ID is in %APPDATA%\Windows Island\spotify-id.txt.
 
 use super::media::{Art, Command};
 use super::voice::{base64, noise, seal, sha256};
@@ -36,6 +36,7 @@ pub struct Now {
     pub at: Instant,
     pub art: Option<Arc<Art>>,
     liked: Option<bool>,
+    liked_checked_at: Instant,
     shuffle: Option<bool>,
     repeat: Option<Repeat>,
     /// Of the device it plays on, when that can be changed.
@@ -268,10 +269,16 @@ pub fn set_repeat(repeat: Repeat) {
 
 fn file(name: &str) -> PathBuf {
     let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
-    base.join("Skylight").join(name)
+    let path = base.join("Windows Island").join(name);
+    let old = base.join("Skylight").join(name);
+    if !path.exists() && old.is_file() {
+        if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+        let _ = std::fs::copy(old, &path);
+    }
+    path
 }
 
-/// One line per step, in %APPDATA%\Skylight\spotify.log. Never holds tokens.
+/// One line per step, in %APPDATA%\Windows Island\spotify.log. Never holds tokens.
 fn note(text: &str) {
     let log = std::fs::OpenOptions::new().create(true).append(true).open(file("spotify.log"));
     if let Ok(mut log) = log {
@@ -289,7 +296,10 @@ pub fn start(media: Sender<Command>, side: u32) {
     std::thread::spawn(move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let kept = std::fs::read(file("spotify.key")).ok().and_then(|d| seal(&d, false).ok());
-        let mut account = Account { id: read_id(), access: String::new(), until: Instant::now(), refresh: String::new() };
+        let mut account = Account {
+            id: read_id(), access: String::new(), until: Instant::now(), refresh: String::new(),
+            library_retry_after: Instant::now(), library_quota_logged: false,
+        };
         note(&format!("Client ID: {} characters (expected 32)", account.id.len()));
         match kept.and_then(|d| String::from_utf8(d).ok()) {
             Some(refresh) => account.refresh = refresh,
@@ -327,7 +337,7 @@ pub fn start(media: Sender<Command>, side: u32) {
             if polls % 4 == 1 {
                 account.list_devices();
             }
-            pause = if account.poll(side, polls % 4 == 0) { Duration::from_secs(4) } else { Duration::from_secs(30) };
+            pause = if account.poll(side) { Duration::from_secs(4) } else { Duration::from_secs(30) };
             // Only asks the media thread to report again.
             let _ = media.send(Command::Refresh(usize::MAX, super::media::What::Time));
         }
@@ -339,6 +349,8 @@ struct Account {
     access: String,
     until: Instant,
     refresh: String,
+    library_retry_after: Instant,
+    library_quota_logged: bool,
 }
 
 impl Account {
@@ -394,7 +406,7 @@ impl Account {
         for (key, value) in fields {
             form += &format!("&{key}={}", encode(value));
         }
-        let (status, body) = match web::call("POST", "accounts.spotify.com", "/api/token", None, Some(&form)) {
+        let (status, body, _) = match web::call("POST", "accounts.spotify.com", "/api/token", None, Some(&form)) {
             Ok(answer) => answer,
             Err(error) => return note(&format!("token request failed: {error}")),
         };
@@ -418,7 +430,7 @@ impl Account {
         }
     }
 
-    fn api(&mut self, method: &str, path: &str, body: Option<&str>) -> Option<(u32, Vec<u8>)> {
+    fn api(&mut self, method: &str, path: &str, body: Option<&str>) -> Option<(u32, Vec<u8>, Option<u64>)> {
         if self.refresh.is_empty() {
             return None;
         }
@@ -429,18 +441,19 @@ impl Account {
         let answer = web::call(method, "api.spotify.com", path, Some(&self.access), body);
         let name = path.split('?').next().unwrap_or(path);
         match &answer {
-            Ok((status @ 400.., body)) => {
+            Ok((429, _body, _)) if name == "/v1/me/library/contains" && self.library_quota_logged => {}
+            Ok((status @ 400.., body, _)) => {
                 note(&format!("{method} {name}: {status} {}", String::from_utf8_lossy(body)))
             }
             Err(error) => note(&format!("{method} {name}: {error}")),
-            Ok((status, _)) if method != "GET" => note(&format!("{method} {name}: {status}")),
+            Ok((status, _, _)) if method != "GET" => note(&format!("{method} {name}: {status}")),
             Ok(_) => {}
         }
         answer.ok()
     }
 
     fn list_devices(&mut self) {
-        let Some((200, body)) = self.api("GET", "/v1/me/player/devices", None) else { return };
+        let Some((200, body, _)) = self.api("GET", "/v1/me/player/devices", None) else { return };
         let Ok(answer) = serde_json::from_slice::<Value>(&body) else { return };
         let found = answer["devices"].as_array().into_iter().flatten().filter_map(|d| {
             Some(Device {
@@ -478,7 +491,7 @@ impl Account {
             Wish::Control(Command::Seek(to)) => ("PUT", format!("/v1/me/player/seek?position_ms={}", (to * 1000.0) as u64)),
             Wish::Control(_) => return,
         };
-        let done = self.api(method, &path, body.as_deref()).is_some_and(|(status, _)| status < 300);
+        let done = self.api(method, &path, body.as_deref()).is_some_and(|(status, _, _)| status < 300);
         if let (Some((uri, on)), false) = (like, done) {
             if let Some(n) = NOW.lock().unwrap().as_mut().filter(|n| n.uri == uri) {
                 n.liked = Some(!on);
@@ -488,8 +501,8 @@ impl Account {
     }
 
     /// False when it is worth waiting longer before the next look.
-    fn poll(&mut self, side: u32, recheck: bool) -> bool {
-        let Some((status, body)) = self.api("GET", "/v1/me/player", None) else { return false };
+    fn poll(&mut self, side: u32) -> bool {
+        let Some((status, body, _)) = self.api("GET", "/v1/me/player", None) else { return false };
         // Nothing is playing anywhere.
         if status == 204 {
             *NOW.lock().unwrap() = None;
@@ -506,10 +519,23 @@ impl Account {
         };
         let before = now().filter(|n| n.uri == uri);
         let mut liked = before.as_ref().and_then(|n| n.liked);
-        if liked.is_none() || recheck {
+        let mut liked_checked_at = before.as_ref().map_or(Instant::now(), |n| n.liked_checked_at);
+        let should_check_like = liked.is_none() || liked_checked_at.elapsed() >= Duration::from_secs(600);
+        if should_check_like && Instant::now() >= self.library_retry_after {
+            liked_checked_at = Instant::now();
             let path = format!("/v1/me/library/contains?uris={}", encode(uri));
-            if let Some((200, body)) = self.api("GET", &path, None) {
-                liked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v[0].as_bool());
+            if let Some((status, body, retry_after)) = self.api("GET", &path, None) {
+                if status == 200 {
+                    liked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v[0].as_bool());
+                    self.library_quota_logged = false;
+                } else if status == 429 {
+                    let seconds = retry_after.unwrap_or(3600).clamp(60, 86_400);
+                    self.library_retry_after = Instant::now() + Duration::from_secs(seconds);
+                    if !self.library_quota_logged {
+                        note(&format!("Spotify library lookup paused for {seconds} seconds after HTTP 429"));
+                        self.library_quota_logged = true;
+                    }
+                }
             }
         }
         // Use Spotify's largest cover and enough pixels for the expanded player.
@@ -537,6 +563,7 @@ impl Account {
             at: Instant::now(),
             art,
             liked,
+            liked_checked_at,
             volume: player["device"]["volume_percent"].as_u64()
                 .filter(|_| player["device"]["supports_volume"].as_bool() != Some(false))
                 .map(|v| v.min(100) as u32),

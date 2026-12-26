@@ -6,33 +6,34 @@
 param([switch]$NoStartup, [switch]$NoLaunch)
 $ErrorActionPreference = 'Stop'
 $from = $PSScriptRoot
-if (-not (Test-Path (Join-Path $from 'skylight.exe'))) { $from = Join-Path $PSScriptRoot '..\..\target\release' }
-$to = Join-Path $env:LOCALAPPDATA 'Skylight'
-$exe = Join-Path $to 'skylight.exe'
-$files = 'skylight.exe', 'skylight-hook.exe', 'sky.exe'
+if (-not (Test-Path (Join-Path $from 'windows-island.exe'))) { $from = Join-Path $PSScriptRoot '..\..\target\release' }
+$to = Join-Path $env:LOCALAPPDATA 'Windows Island'
+$exe = Join-Path $to 'windows-island.exe'
+$files = 'windows-island.exe', 'windows-island-hook.exe', 'wi.exe'
 foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $from $f))) { throw "$f is missing. Run: cargo build --release --workspace" }
 }
-Get-Process skylight -ErrorAction SilentlyContinue | Stop-Process
+Get-Process windows-island -ErrorAction SilentlyContinue | Stop-Process
 Start-Sleep -Milliseconds 500
 New-Item -ItemType Directory -Force $to | Out-Null
 foreach ($f in $files) { Copy-Item (Join-Path $from $f) $to -Force }
-& (Join-Path $PSScriptRoot 'old-name.ps1') -Hook (Join-Path $to 'skylight-hook.exe')
+& (Join-Path $PSScriptRoot 'old-name.ps1') -Hook (Join-Path $to 'windows-island-hook.exe')
 & (Join-Path $PSScriptRoot 'path.ps1') -Add $to
+& (Join-Path $PSScriptRoot 'path.ps1') -Remove (Join-Path $env:LOCALAPPDATA 'Skylight')
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut(
-    (Join-Path ([Environment]::GetFolderPath('Programs')) 'Skylight.lnk'))
+    (Join-Path ([Environment]::GetFolderPath('Programs')) 'Windows Island.lnk'))
 $link.TargetPath = $exe
 $link.Save()
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$settings = Join-Path $env:APPDATA 'Skylight\settings.txt'
+$settings = Join-Path $env:APPDATA 'Windows Island\settings.txt'
 if (-not (Test-Path $settings)) { $settings = Join-Path $env:APPDATA 'Dynamic Islet\settings.txt' }
 $off = (Test-Path $settings) -and (Select-String -Path $settings -Pattern '^\s*start_with_windows\s*=\s*no' -Quiet)
 if ($NoStartup -or $off) {
-    Remove-ItemProperty $run Skylight -ErrorAction SilentlyContinue
+    Remove-ItemProperty $run 'Windows Island' -ErrorAction SilentlyContinue
 } else {
-    Set-ItemProperty $run Skylight "`"$exe`""
+    Set-ItemProperty $run 'Windows Island' "`"$exe`""
 }
 if (-not $NoLaunch) { Start-Process $exe }
-"Skylight asks before connecting to new AI tools. You can change your choice under AI tools."
-"Installed to $to. Open a new terminal to use the sky command."
+"Windows Island asks before connecting to new AI tools. You can change your choice under AI tools."
+"Installed to $to. Open a new terminal to use the wi command."
 if (-not ($NoStartup -or $off)) { "It opens when you sign in. Turn that off in its settings, under General." }

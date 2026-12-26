@@ -1,5 +1,5 @@
-# Builds the programs and packs them for others, as target\SkylightSetup.exe and
-# target\skylight.zip. The setup needs the compiler for setup.iss: in PATH, in
+# Builds the programs and packs them for others, as target\WindowsIslandSetup.exe and
+# target\windows-island.zip. The setup needs the compiler for setup.iss: in PATH, in
 # target\tools\inno, or installed.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -11,14 +11,14 @@ Push-Location $root
 try { cargo build --release --workspace } finally { Pop-Location; Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
 if ($LASTEXITCODE) { throw 'The build failed.' }
 $built = Join-Path $root 'target\release'
-$files = @('skylight.exe', 'skylight-hook.exe', 'sky.exe' | ForEach-Object { Join-Path $built $_ })
+$files = @('windows-island.exe', 'windows-island-hook.exe', 'wi.exe' | ForEach-Object { Join-Path $built $_ })
 foreach ($f in $files) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f))
     if ($text.Contains($env:USERPROFILE)) { throw "$f still contains $env:USERPROFILE" }
 }
 $files += 'Install.cmd', 'install.ps1', 'uninstall.ps1', 'path.ps1', 'old-name.ps1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path $root 'crates\skylight\assets\ui-font-license.txt'), (Join-Path $root 'crates\skylight\assets\khmer-font-license.txt')
-$zip = Join-Path $root 'target\skylight.zip'
+$zip = Join-Path $root 'target\windows-island.zip'
 Compress-Archive $files $zip -Force
 "Packed $zip"
 $iscc = @(
@@ -34,4 +34,4 @@ if (-not $iscc) { throw 'The setup was not built, because its compiler (ISCC.exe
 $version = [regex]::Match((Get-Content (Join-Path $root 'Cargo.toml') -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
 & $iscc /Q "/DVersion=$version" "/DBuilt=$built" (Join-Path $PSScriptRoot 'setup.iss')
 if ($LASTEXITCODE) { throw 'The setup was not built.' }
-"Packed $(Join-Path $root 'target\SkylightSetup.exe'), version $version"
+"Packed $(Join-Path $root 'target\WindowsIslandSetup.exe'), version $version"

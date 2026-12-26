@@ -5,7 +5,7 @@ use crate::sources::ai::{home, name, AGENT, HOOKED, LOGGED, TOOLS};
 use serde_json::{json, Map, Value};
 use std::{fs, io, path::{Path, PathBuf}};
 
-const HOOK: &str = if cfg!(windows) { "skylight-hook.exe" } else { "skylight-hook" };
+const HOOK: &str = if cfg!(windows) { "windows-island-hook.exe" } else { "skylight-hook" };
 const EVENTS: [&str; 9] = [
     "SessionStart", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure",
     "Interrupt", "SessionEnd",
@@ -96,7 +96,9 @@ fn parse_settings_json(text: &str) -> Option<Map<String, Value>> {
 /// relocate the install prefix continue to be recognized.
 fn exe_matches_hook(path: &str, accept_old: bool) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or("");
-    name.eq_ignore_ascii_case("skylight-hook")
+    name.eq_ignore_ascii_case("windows-island-hook")
+        || name.eq_ignore_ascii_case("windows-island-hook.exe")
+        || name.eq_ignore_ascii_case("skylight-hook")
         || name.eq_ignore_ascii_case("skylight-hook.exe")
         || (accept_old && (name.eq_ignore_ascii_case("island-hook") || name.eq_ignore_ascii_case("island-hook.exe")))
 }
@@ -279,7 +281,11 @@ fn target() -> PathBuf {
     let base = crate::boot::folder();
     #[cfg(target_os = "linux")]
     let base = crate::boot::folder("XDG_DATA_HOME", ".local/share");
-    base.join("Skylight").join(HOOK)
+    #[cfg(windows)]
+    let folder = "Windows Island";
+    #[cfg(not(windows))]
+    let folder = "Skylight";
+    base.join(folder).join(HOOK)
 }
 
 /// Copies the hook program somewhere stable and returns its path.
