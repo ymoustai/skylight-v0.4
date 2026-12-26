@@ -20,10 +20,10 @@ const BOW: Point = (52.0, 52.0);
 const BOW_SIZE: f32 = 44.0;
 /// Its middle from the upper left of the island, size and tilt, open and closed.
 /// A notch hangs from the top of the screen, so there it sits lower.
-const OPEN: (Point, f32) = ((15.0, 11.0), 1.0);
-const CLOSED: (Point, f32) = ((8.0, 6.0), 0.5);
+const OPEN: (Point, f32) = ((0.0, 26.0), 1.0);
+const CLOSED: (Point, f32) = ((0.0, 13.0), 0.5);
 const LOWER: f32 = 9.0;
-const TILT: f32 = -30.0;
+const TILT: f32 = -42.0;
 
 /// The pattern, more than the largest island, and how strong it is.
 const SHEET: Point = (840.0, 440.0);

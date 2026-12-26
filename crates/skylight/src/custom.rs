@@ -2,7 +2,7 @@
 //!
 //! Stored separately from `settings.txt` under:
 //! ```text
-//! Skylight/custom-themes/
+//! Windows Island/custom-themes/
 //! ├── themes.json
 //! ├── images/
 //! └── previews/
@@ -708,7 +708,7 @@ impl CustomStore {
     /// Reads a shared file. Its picture is stored, but the theme is not yet:
     /// it has no id.
     pub fn read_shared(&self, path: &Path) -> Result<CustomTheme, String> {
-        let broken = || tr("This is not a Skylight theme").to_owned();
+        let broken = || tr("This is not a Windows Island theme").to_owned();
         if !fs::metadata(path).is_ok_and(|m| m.len() <= SHARED_MOST) {
             return Err(broken());
         }

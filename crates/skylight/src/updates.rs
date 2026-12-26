@@ -137,7 +137,7 @@ impl App {
         let (note, button) = match self.updates.state {
             Found::Unknown => (String::new(), check),
             Found::Asking => (tr("Looking for a newer one").into(), ""),
-            Found::Unreachable => (tr("GitHub did not answer. Try again later").into(), check),
+            Found::Unreachable => (tr("No published release found or GitHub is unreachable. Try again later").into(), check),
             Found::Current => (tr("This is the newest").into(), check),
             Found::Found(v) => {
                 (named("{} is available", v), tr(if update::installed() { "Update" } else { "Open page" }))
