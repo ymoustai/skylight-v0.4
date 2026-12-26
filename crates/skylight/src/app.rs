@@ -1100,7 +1100,8 @@ impl App {
             _ => false,
         };
         self.perch = None;
-        let expanded_music = view == View::Expanded(Kind::Music);
+        let expanded_music = view == View::Expanded(Kind::Music)
+            && self.views.music.as_ref().and_then(Music::pet_seek_position).is_some();
         if let Some(pet) = self.pet.as_mut() {
             if bar || expanded_music {
                 pet.foreground(&self.main, expanded_music)?;
@@ -1116,6 +1117,9 @@ impl App {
                 }
             } else {
                 pet.foreground(&self.main, false)?;
+                if view == View::Expanded(Kind::Music) {
+                    pet.play(&self.ui, None)?;
+                }
             }
         }
         let end = from + wide + if out { ears + GAP + long } else { 0.0 };

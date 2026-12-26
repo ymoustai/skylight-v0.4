@@ -470,9 +470,11 @@ impl Music {
 
     /// Seek-thumb position in the expanded view, for the selected pet.
     pub fn pet_seek_position(&self) -> Option<(f32, f32)> {
-        (self.form == Form::Expanded).then(|| {
+        (self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics)).then(|| {
             let progress = if self.track.length > 0.0 { (self.track.position() / self.track.length).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            (self.col.from + SEEK_X + progress * seek_size(self.col.width).0, TIME_Y - 3.0 + self.low())
+            // Slider root offsets are its top edge, so centre the pet on the
+            // six-pixel seek track itself, clear of the volume row below.
+            (self.col.from + SEEK_X + progress * seek_size(self.col.width).0, TIME_Y + self.low())
         })
     }
 
@@ -1080,7 +1082,8 @@ impl Activity for Music {
             Form::Expanded => (w, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
             Form::Wings(from, to) => (to - from, PILL),
             Form::Bar(_) if self.resting => (PILL, PILL),
-            Form::Bar(_) => (LINE_X + self.line_w + 10.0 + BARS.0 + 12.0, PILL),
+            // Keep room after the waveform before the next app's glyphs begin.
+            Form::Bar(_) => (LINE_X + self.line_w + 10.0 + BARS.0 + 24.0, PILL),
             _ => (204.0, PILL),
         }
     }
