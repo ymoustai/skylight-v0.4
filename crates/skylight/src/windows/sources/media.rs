@@ -125,7 +125,11 @@ impl Desk {
             let before = old.iter().find(|(i, _)| *i == id).map(|(_, h)| h);
             let path = crate::sources::mixer::process(&id).map(|p| p.1);
             let mut held = Held {
-                browser: self.browsers.has(&id),
+                // Opera reports one media session from the browser and another
+                // from its global "OperaSoftware" app id. Treat both as
+                // browser sessions so the generic app status cannot outrank
+                // the actual tab that is playing.
+                browser: self.browsers.has(&id) || id.eq_ignore_ascii_case("OperaSoftware"),
                 face: self.faces.get(&id, path.as_deref()),
                 title: before.map(|b| b.title.clone()).unwrap_or_default(),
                 playing: before.is_some_and(|b| b.playing),
@@ -202,7 +206,12 @@ impl Desk {
     }
 
     fn report(&mut self, song: bool) {
-        let named: Vec<&(String, Held)> = self.held.iter().filter(|(_, h)| !h.title.is_empty()).collect();
+        let opera_tab = self.held.iter().any(|(id, h)| {
+            !id.eq_ignore_ascii_case("OperaSoftware") && h.browser && !h.title.is_empty()
+        });
+        let named: Vec<&(String, Held)> = self.held.iter().filter(|(id, h)| {
+            !h.title.is_empty() && !(opera_tab && id.eq_ignore_ascii_case("OperaSoftware"))
+        }).collect();
         let choices: Vec<_> = named
             .iter()
             .map(|(id, h)| Choice {
@@ -227,6 +236,9 @@ impl Desk {
         let favourite = self.wishes.favourite.clone();
         let track = shown.and_then(|(id, h)| {
             let mut track = read(&h.session, self.side, fresh, &mut self.art).ok()?;
+            if let Some(art) = crate::sources::spotify::art_for(&track.title, &track.app) {
+                track.art = Some(art);
+            }
             // Titles of web videos are nobody else's business.
             track.public = !h.browser || favourite.as_ref() == Some(id);
             Some(Box::new(track))

@@ -175,9 +175,18 @@ pub fn line() -> (f32, f32, f32) {
 
 /// The Ribbon theme's colour, which is that of its outline.
 static ACCENT: AtomicU32 = AtomicU32::new(0);
+static ART_MATCHED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_accent([r, g, b]: [u8; 3]) {
     ACCENT.store(u32::from_be_bytes([0, r, g, b]), Relaxed);
+}
+
+pub fn set_art_matched(on: bool) {
+    ART_MATCHED.store(on, Relaxed);
+}
+
+pub fn art_matched() -> bool {
+    ART_MATCHED.load(Relaxed)
 }
 
 pub fn set_paper(on: bool) {

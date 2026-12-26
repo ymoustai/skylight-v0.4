@@ -1,0 +1,250 @@
+﻿        }
+        let (first, second) = self.parts(view);
+        if music && ai { (first.max(second), first.max(second)) } else { (first, second) }
+    }
+
+    /// How far a split bar reaches to each side of the camera's middle.
+    fn reach(&mut self, camera: f32) -> (f32, f32) {
+        let (music, ai) = self.state.sides();
+        let (one, other) = self.wings(View::Bar { music, ai, bubble: None });
+        (camera / 2.0 + one, camera / 2.0 + other + self.pet_room())
+    }
+
+    /// What the pet needs, if there is one.
+    fn pet_room(&self) -> f32 {
+        if self.pet.is_some() { pet::ROOM } else { 0.0 }
+    }
+
+    /// What the closed bar gets wider by for the pet, at its right end. An
+    /// empty one has room enough, except beside a camera.
+    fn den(&mut self, view: View) -> f32 {
+        let split = self.split();
+        let wanted = match view {
+            _ if self.pet.is_none() => false,
+            View::Compact { .. } => true,
+            View::Bar { .. } => split || self.extras.width() > 0.0 || self.parts(view) != (0.0, 0.0),
+            View::Idle => split && !self.state.quiet,
+            _ => false,
+        };
+        if wanted { pet::ROOM } else { 0.0 }
+    }
+
+    /// Puts the views of an open card in their places, before they are
+    /// measured, as their height hangs on their width.
+    fn lay_out(&mut self, view: View) -> Result<Option<Opened>> {
+        let View::Expanded(kind) = view else { return Ok(None) };
+        let camera = self.camera.filter(|_| self.split() && matches!(kind, Kind::Music | Kind::Ai));
+        let beside = self.config.lyrics_beside && !self.split();
+        if let Some(music) = self.views.music.as_mut().filter(|_| beside && kind == Kind::Music) {
+            music.lead(&self.ui)?;
+        }
+        let sings = kind == Kind::Music && self.views.music.as_ref().is_some_and(Music::sings);
+        let card = camera.map(|c| {
+            let reach = self.reach(c.width);
+            let both = self.state.sides() == (true, true);
+            // A question or a piece of news has both sides to itself.
+            let sung = self.state.paired && self.views.music.as_ref().is_some_and(Music::sings);
+            Opened { pair: self.state.paired, sung, ..opened(reach, both) }
+        }).or((beside && sings).then(|| song(self.rested)));
+        let column = |from, width| Column { from, width };
+        let half = SONG_WIDTH.max(self.rested) / 2.0;
+        // Opening is never narrower than the closed bar, so what is in the card
+        // spreads to that. A split bar is not placed this way.
+        let full = if self.split() { EXPANDED_WIDTH } else { EXPANDED_WIDTH.max(self.rested) };
+        let at = match card {
+            Some(o) if o.pair => {
+                let middle = CANVAS.0 / 2.0;
+                let right = column(middle, o.from + o.width - middle);
+                [(Kind::Music, Some(column(o.from, middle - o.from))), (Kind::Ai, Some(right))]
+            }
+            Some(o) if o.sung => [(kind, Some(column(o.from, half))), (kind, None)],
+            _ => {
+                let one = card.map_or(column(left(full), full), |o| column(o.from, o.width));
+                [(kind, Some(one)), (kind, None)]
+            }
+        };
+        for (kind, at) in at {
+            if let (Some(view), Some(at)) = (self.views.get(kind), at) {
+                view.set_column(&self.ui, at)?;
+            }
+        }
+        if let Some(music) = &mut self.views.music {
+            // It knows its place before the lyrics open.
+            let words = beside.then(|| column(CANVAS.0 / 2.0, half));
+            music.set_beside(&self.ui, at[1].1.filter(|_| card.is_some_and(|o| o.pair)).or(words))?;
+        }
+        Ok(card)
+    }
+
+    /// Which side of the open card `x` is on, if it has two.
+    fn side(&self, x: f32) -> Option<Kind> {
+        let card = self.opened.filter(|o| o.pair)?;
+        Some(if card.sung || card.from + x < CANVAS.0 / 2.0 { Kind::Music } else { Kind::Ai })
+    }
+
+    /// Where the view of `kind` starts within the open card.
+    fn inset(&self, kind: Kind) -> f32 {
+        let right = self.opened.filter(|o| o.pair && kind == Kind::Ai);
+        right.map_or(0.0, |o| CANVAS.0 / 2.0 - o.from)
+    }
+
+    fn size(&mut self, view: View) -> (f32, f32) {
+        let usual = self.usual_size(view);
+        let den = self.den(view);
+        let usual = (usual.0 + den, usual.1);
+        match self.camera {
+            None => usual,
+            // With nothing to say it is just the camera.
+            Some(c) if view == View::Hidden => (c.width, 0.0),
+            Some(c) if view == View::Idle => match self.pet {
+                Some(_) if den > 0.0 => (c.width + den, row(c.height)),
+                Some(_) if !self.state.quiet => (usual.0.max(c.width), usual.1 + c.height),
+                _ => (c.width, c.height),
+            },
+            // Split, the bar is in line with the camera.
+            Some(c) if self.split() && matches!(view, View::Bar { .. }) => {
+                let (one, other) = self.wings(view);
+                (c.width + one + other + den, row(c.height))
+            }
+            Some(c) => match self.opened.filter(|o| o.pair && matches!(view, View::Expanded(_))) {
+                // As tall as the taller of its two sides.
+                Some(card) => {
+                    let mut tall = |kind| self.views.get(kind).map_or(0.0, |a| a.size(Form::Expanded).1);
+                    (card.width, tall(Kind::Music).max(tall(Kind::Ai)) + c.height)
+                }
+                None => (usual.0.max(c.width), usual.1 + c.height),
+            },
+        }
+    }
+
+    fn usual_size(&mut self, view: View) -> (f32, f32) {
+        match view {
+            View::Hidden => (IDLE.0, 0.0),
+            View::Idle if self.state.quiet => (IDLE.0, 0.0),
+            View::Idle => IDLE,
+            View::Compact { main, .. } => self.views.get(main).map_or(IDLE, |a| a.size(Form::Compact)),
+            View::Bar { .. } => {
+                let (music, ai) = self.parts(view);
+                // Split round a camera, they are counted in its two sides.
+                let own = if self.split() { 0.0 } else { self.extras.width() };
+                if own + music + ai > 0.0 { (own + music + ai, PILL) } else { IDLE }
+            }
+            View::Expanded(kind) => {
+                let (w, h) = self.views.get(kind).map_or(IDLE, |a| a.size(Form::Expanded));
+                (self.opened.filter(|o| o.sung && !o.pair).map_or(w, |o| o.width), h)
+            }
+        }
+    }
+
+    /// The closed bar has a part on each side of the camera.
+    fn split(&self) -> bool {
+        self.camera.is_some() && self.config.notch_split
+    }
+
+    /// How far everything sits below its usual place, to clear a camera.
+    fn below(&self) -> f32 {
+        self.camera.map_or(0.0, |c| c.height)
+    }
+
+    /// Brings the screen in line with the state.
+    fn refresh(&mut self) -> Result<()> {
+        self.camera = self.windows.camera();
+        let below = self.below();
+        let split = self.split();
+        // Its two sides are those of the wide bar.
+        self.state.wide = self.config.wide || split;
+        // A question or a piece of news takes the whole card.
+        let news = self.views.ai.as_ref().is_some_and(Ai::has_news);
+        self.state.paired = split && self.state.sides() == (true, true) && !news;
+        self.extras()?;
+        // Split, they are part of the two sides, not a length of their own.
+        let own = if split { 0.0 } else { self.extras.width() };
+        self.state.extra = self.extras.width() + self.extras_right.width() > 0.0;
+        let view = self.state.view();
+        self.opened = self.lay_out(view)?;
+        let card = self.opened;
+        let size = self.size(view);
+        let old = self.area;
+        let parts = self.parts(view);
+        let den = self.den(view);
+        // Where the two parts of the wide bar start, and how far the middle of
+        // the island is from the middle of the screen.
+        let own = if matches!(view, View::Bar { .. }) { own } else { 0.0 };
+        let (first, second, shift) = match self.camera {
+            Some(c) if split && matches!(view, View::Bar { .. } | View::Idle) => {
+                let (first, second, shift) = split_bar(parts, self.base_wings(view), c.width);
+                (first, second, shift + den / 2.0)
+            }
+            // Under a camera, the two may be narrower than what they hang from.
+            _ => {
+                let whole = own + parts.0 + parts.1;
+                let start = left(if whole > 0.0 { whole } else { size.0 }) + own;
+                (start, start + parts.0, 0.0)
+            }
+        };
+        // The user's own things keep to the outer ends.
+        let ends = match self.camera.filter(|_| self.pad(view) > 0.0) {
+            Some(c) => {
+                let (one, other) = self.wings(view);
+                let edge = (CANVAS.0 - c.width) / 2.0;
+                let (first, second) = (self.extras.width(), self.extras_right.width());
+                let end = edge + c.width + other;
+                ((first > 0.0).then_some(edge - one), (second > 0.0).then(|| end - second))
+            }
+            None => ((own > 0.0).then(|| first - own), None),
+        };
+        let changed = self.shown != Some((view, parts, ends, self.camera, split, card));
+        if changed {
+            self.shown = Some((view, parts, ends, self.camera, split, card));
+            self.extras.arrange(&self.ui, ends.0)?;
+            self.extras_right.arrange(&self.ui, ends.1)?;
+            let (shown, bubble) = match view {
+                View::Hidden | View::Idle => (None, None),
+                View::Compact { main, bubble } => (Some((main, Form::Compact)), bubble),
+                View::Expanded(kind) => (Some((kind, Form::Expanded)), None),
+                View::Bar { bubble, .. } => (None, bubble),
+            };
+            // Split and short, each side is half of the small pill, or with one
+            // thing to show, the whole of it spread round the camera.
+            let (music_part, ai_part) = match (view, self.camera) {
+                (View::Bar { music, ai, .. }, Some(c)) if split && !self.config.split_long => {
+                    let wing = self.base_wings(view).0;
+                    let edge = (CANVAS.0 - c.width) / 2.0;
+                    let (from, to) = (edge - wing, edge + c.width + wing);
+                    if music && ai {
+                        (Form::Wings(from, edge), Form::Wings(edge + c.width, to))
+                    } else {
+                        (Form::Wings(from, to), Form::Wings(from, to))
+                    }
+                }
+                _ => (Form::Bar(first), Form::Bar(second)),
+            };
+            for kind in [Kind::Music, Kind::Ai, Kind::Notice, Kind::Call, Kind::Run, Kind::Connect, Kind::Focus, Kind::Todo, Kind::Status, Kind::Memory, Kind::Plugin, Kind::Pet, Kind::Update, Kind::Menu] {
+                if let Some(a) = self.views.get(kind) {
+                    let form = match (view, kind) {
+                        (View::Bar { music: true, .. }, Kind::Music) => music_part,
+                        (View::Bar { ai: true, .. }, Kind::Ai) => ai_part,
+                        (_, Kind::Ai) if card.is_some_and(|o| o.sung) => Form::Hidden,
+                        (_, Kind::Music | Kind::Ai) if card.is_some_and(|o| o.pair) => Form::Expanded,
+                        _ => shown.filter(|s| s.0 == kind).map_or(Form::Hidden, |s| s.1),
+                    };
+                    a.arrange(&self.ui, form)?;
+                    a.bubble().show(&self.ui, bubble == Some(kind))?;
+                }
+            }
+            if view == View::Expanded(Kind::Memory) {
+                self.beat = 0;
+                self.start(Timer::Memory, Duration::from_millis(10));
+            }
+            self.start(Timer::Trim, Duration::from_secs(3));
+            // Come back above anything else that claimed the top.
+            self.windows.place()?;
+        }
+
+        let halves = card.is_some_and(|o| o.pair || o.sung);
+        if halves {
+            let tall = (size.1 - below - SEAM_GAP * 2.0).max(1.0);
+            if tall != self.ruled {
+                self.ruled = tall;
+                self.seam.resize(&self.ui, (1.0, tall))?;
+                self.seam.visual.SetOffset(self.ui.v3((CANVAS.0 / 2.0 - 0.5, SEAM_GAP)))?;

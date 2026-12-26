@@ -1,6 +1,6 @@
 //! How buttons answer a press. The compositor runs every motion here.
 
-use super::parts::{color, icon};
+use super::parts::{color, icon, tinted};
 use crate::render::icons::{self, Icon};
 use crate::theme::ink;
 use crate::ui::{ms, Canvas, Kept, Layer, Ui};
@@ -406,6 +406,13 @@ impl Skip {
         }
         Ok(())
     }
+
+    pub fn tint(&self, ui: &Ui, tint: (f32, f32, f32)) -> Result<()> {
+        for arrow in &self.arrows {
+            arrow.redraw(ui, |c| tinted(c, &icons::PLAY, (ARROW / 2.0 - 1.15, ARROW / 2.0), ARROW, tint, 1.0))?;
+        }
+        Ok(())
+    }
 }
 
 /// Play and pause in one place, turning into each other.
@@ -441,6 +448,11 @@ impl Toggle {
         self.playing = playing;
         self.play.swap(ui, !playing)?;
         self.pause.swap(ui, playing)
+    }
+
+    pub fn tint(&self, ui: &Ui, tint: (f32, f32, f32)) -> Result<()> {
+        self.play.redraw(ui, |c| tinted(c, &icons::PLAY, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, tint, 1.0))?;
+        self.pause.redraw(ui, |c| tinted(c, &icons::PAUSE, (TOGGLE / 2.0, TOGGLE / 2.0), 40.0, tint, 1.0))
     }
 }
 

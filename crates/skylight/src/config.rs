@@ -173,6 +173,8 @@ pub struct Config {
     pub private: bool,
     /// The island takes its colours and backdrop from the cover of the song.
     pub match_art: bool,
+    /// Blur of the expanded album-art background, in DIPs.
+    pub music_art_blur: u32,
     /// Look for newer versions of this app.
     pub updates: bool,
     /// Keep the first AI tool connected, or ask before connecting it.
@@ -263,7 +265,7 @@ impl Default for Config {
             // A Mac keeps the island below the camera or the menu bar, where an
             // app window is nearly always under it.
             hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
-            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, match_art: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, match_art: false, music_art_blur: 18, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
             keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new() }
     }
 }
@@ -518,6 +520,7 @@ impl Config {
                 "theme_ribbon" => c.theme.ribbon = on,
                 "theme_angel" => c.theme.angel = on,
                 "theme_match_art" => c.match_art = on,
+                "music_art_blur" => c.music_art_blur = number(c.music_art_blur).min(64),
                 "theme_kit" => c.theme.kit = Kit::ALL.into_iter().find(|k| kit_name(*k) == value),
                 "notch" => c.notch = on,
                 "notch_split" => c.notch_split = on,
@@ -672,6 +675,8 @@ impl Config {
              theme_angel = {}\n\
              # Colours and backdrop from the cover of the song that is on.\n\
              theme_match_art = {}\n\
+             # Blur of the expanded album-art background, in DIPs.\n\
+             music_art_blur = {}\n\
              # Size of the corners, and their style: round, cut, slash, backslash, sharp, hex or bracket.\n\
              theme_corners = {}\n\
              theme_corner_style = {}\n\
@@ -725,7 +730,7 @@ impl Config {
                 Back::Glass => "glass",
                 Back::Picture => "picture",
             },
-            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.match_art), t.round, corner_name(t.corner),
+            hex(t.tint), t.cover, t.blur, t.vivid, t.edge, t.shine, hex(t.line), t.pen, yes(t.snow), yes(t.tree), yes(t.ribbon), yes(t.angel), yes(self.match_art), self.music_art_blur, t.round, corner_name(t.corner),
             t.kit.map_or("", kit_name),
             t.kept.map_or(String::new(), |(corner, size)| format!("{} {size}", corner_name(corner))),
             pictures,
@@ -1267,6 +1272,7 @@ fn valid_value(key: &str, value: &str) -> bool {
         "theme" => matches!(value, "solid" | "glass" | "picture"),
         "theme_colour" | "theme_line_colour" => unhex(value).is_some(),
         "theme_cover" | "theme_blur" | "theme_vivid" | "theme_edge" | "theme_shine" | "theme_corners" | "theme_line_width" => value.parse::<u32>().is_ok(),
+        "music_art_blur" => matches!(value.parse::<u32>(), Ok(n) if n <= 64),
         "theme_corner_style" => corner(value).is_some(),
         "theme_corners_before" => value.is_empty() || value.split_once(' ').is_some_and(|(style, size)| corner(style).is_some() && size.parse::<u32>().is_ok()),
         "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
@@ -1362,6 +1368,7 @@ mod tests {
             replies: false,
             private: true,
             match_art: true,
+            music_art_blur: 27,
             updates: false,
             calls: false,
             numbers: false,

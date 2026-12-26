@@ -1,0 +1,76 @@
+﻿                    return Err(notify::Error::generic("transient attach error"));
+                }
+                Ok(())
+            }
+
+            fn unwatch_dir(&self, _path: &Path) {}
+        }
+
+        let base = temp_dir("err-reattach-settle");
+        let parent = base.join("Skylight");
+        let target = parent.join("settings.txt");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(&target, "wide = yes\nunfinished").unwrap();
+
+        let (send, receive) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let watcher = Arc::new(FlakyWatch {
+            remaining_failures: std::sync::atomic::AtomicUsize::new(1),
+            watch_calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let tracker = Arc::new(SaveTracker::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let canon_parent = fs::canonicalize(&parent).unwrap();
+        let gp = canon_parent.parent().unwrap().to_path_buf();
+        let parent_name = canon_parent.file_name().unwrap().to_os_string();
+
+        let handle = thread::spawn({
+            let (target, parent, canon_parent, watcher, tracker, stop) = (
+                target.clone(),
+                parent.clone(),
+                canon_parent.clone(),
+                Arc::clone(&watcher),
+                Arc::clone(&tracker),
+                Arc::clone(&stop),
+            );
+            move || {
+                let mut emit = |text: String, seen_gen: u64| {
+                    let _ = done_tx.send((text, seen_gen));
+                };
+                watch_loop(
+                    receive,
+                    &target,
+                    &parent,
+                    canon_parent,
+                    OsStr::new("settings.txt"),
+                    Some((&gp, parent_name.as_os_str())),
+                    watcher.as_ref(),
+                    &tracker,
+                    &stop,
+                    Duration::from_millis(80),
+                    Duration::from_millis(200),
+                    &mut emit,
+                );
+            }
+        });
+
+        // First reattach fails transiently, leaving parent_attached = false.
+        send.send(Ok(notify::Event::new(EventKind::Create(notify::event::CreateKind::Folder)).add_path(parent.clone()))).unwrap();
+        assert!(done_rx.recv_timeout(Duration::from_millis(60)).is_err());
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 1);
+
+        // An error event retries reattachment, then waits for the settle window
+        // so the completed write made during settle is delivered instead of the
+        // earlier partial file.
+        send.send(Err(notify::Error::generic("os watcher hiccup"))).unwrap();
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&target, "wide = no\n").unwrap();
+        let (text, _) = done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(text, "wide = no\n");
+        assert_eq!(watcher.watch_calls.load(Ordering::SeqCst), 2);
+
+        drop(send);
+        handle.join().unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+}

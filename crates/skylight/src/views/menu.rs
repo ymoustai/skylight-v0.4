@@ -65,6 +65,7 @@ pub enum CustomFlag {
 pub enum Slide {
     Cover,
     Blur,
+    MusicBlur,
     Vivid,
     Edge,
     Shine,

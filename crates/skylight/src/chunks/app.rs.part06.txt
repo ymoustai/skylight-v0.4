@@ -1,0 +1,250 @@
+﻿            match event {
+                Event::Config(text, seen_gen) => {
+                    let latest_gen = Config::save_generation();
+                    let text = if seen_gen == latest_gen {
+                        text
+                    } else {
+                        let Ok(fresh) = std::fs::read_to_string(Config::path()) else { continue };
+                        if Config::is_own_save(latest_gen, &fresh) { continue; }
+                        fresh
+                    };
+                    if let Some(config) = Config::update(&text, &self.config) {
+                        let changed = if self.save_trouble.is_some() {
+                            // Pending local edits failed to save earlier; retry merging
+                            // them into the newly valid file instead of reverting them.
+                            let prev_trouble = self.save_trouble.clone();
+                            self.save_config();
+                            self.save_trouble != prev_trouble
+                        } else {
+                            let applied = self.sync_config(config)?;
+                            self.saved_config = self.config.clone();
+                            applied
+                        };
+                        if changed {
+                            self.fill_settings(None, None)?;
+                            if self.state.view() == View::Expanded(Kind::Menu) {
+                                if let Some(page) = self.views.menu.as_ref().map(|m| m.page) {
+                                    self.fill_menu(page, None)?;
+                                }
+                            }
+                            self.refresh()?;
+                        }
+                    }
+                }
+                Event::Media(track, players, favourite, fav_ack) => self.media(track.map(|t| *t), players, favourite, fav_ack)?,
+                Event::Levels(levels) => {
+                    if let Some(m) = &self.views.music {
+                        m.levels(&self.ui, &levels)?;
+                    }
+                }
+                Event::Lyrics(key, lines) => {
+                    if let Some(m) = &mut self.views.music {
+                        if lyrics_key(m.track()) == key {
+                            m.set_lyrics(&self.ui, lines)?;
+                            self.refresh()?;
+                        }
+                    }
+                }
+                Event::Call(call) => self.call(call.map(|c| *c))?,
+                Event::Voice(room) => self.voice(room.map(|r| *r))?,
+                Event::Linked(trouble) => self.linked(trouble)?,
+                Event::Run(run) => self.run(run)?,
+                Event::Notice(n) => self.notice(*n)?,
+                Event::Ai(tool, update) => self.ai(tool, update)?,
+                Event::Ask(ask) => self.ask(*ask)?,
+                Event::Desk(desk) => self.desk(desk)?,
+                Event::Unsent(session, text) => {
+                    if self.views.ai.as_mut().map_or(Ok(false), |v| v.unsent(&self.ui, session, text))? {
+                        self.alert(Kind::Ai)?;
+                    }
+                }
+                Event::Device(mut device) => {
+                    if self.config.devices {
+                        device.chosen = self.config.looks.iter().find(|l| l.0 == device.name).map(|l| l.1);
+                        self.status(Status::Device(device))?;
+                    }
+                }
+                Event::Frame(frame) => {
+                    if let Some(view) = &mut self.views.status {
+                        view.frame(&self.ui, frame)?;
+                    }
+                }
+                Event::PowerMode(mode) => {
+                    let change = self.power.mode(mode, Instant::now());
+                    if let Some(change) = change.filter(|_| self.config.power) {
+                        // The app of a plugin may have done it, and says so in a moment.
+                        if self.views.plugins.is_some() {
+                            self.held = Some(change);
+                            self.start(Timer::Mode, Duration::from_millis(300));
+                        } else {
+                            self.status(Status::Power(change))?;
+                        }
+                    }
+                }
+                Event::Alert(alert) => {
+                    if matches!(alert.about.as_str(), "mode" | "power") {
+                        self.held = None;
+                        self.power.told(Instant::now());
+                    }
+                    self.status(Status::App(alert))?;
+                }
+                Event::Plugin(news) => self.plugin(news)?,
+                Event::Store => self.stored()?,
+                Event::Memory(apps) => {
+                    if let Some(view) = &mut self.views.memory {
+                        view.list(&self.ui, apps)?;
+                    }
+                }
+                Event::Icon(picture) => {
+                    self.extras.set_picture(picture);
+                    self.refresh()?;
+                }
+                Event::IconChosen(chosen) => self.icon_chosen(chosen)?,
+                Event::CustomImage(chosen) => self.custom_image_chosen(chosen)?,
+                Event::CustomImported(got) => self.custom_imported(got)?,
+                #[cfg(target_os = "linux")]
+                Event::Desktop(news) => self.desktop(news)?,
+                Event::Picture(got) => self.pictured(got.map(|p| *p))?,
+                Event::Behind(Pane::Settings, shot) => {
+                    if let Some(settings) = &mut self.settings {
+                        settings.show_behind(&self.ui, shot)?;
+                    }
+                }
+                Event::Behind(Pane::Island, shot) => {
+                    let real = shot.real;
+                    let old = self.seen.replace(shot).map(|s| s.real);
+                    self.glaze()?;
+                    if old != Some(real) {
+                        self.main.seen(real)?;
+                        self.bubble.seen(real)?;
+                    }
+                }
+                Event::Update(news) => self.update_news(news)?,
+                Event::Volume => {
+                    if let Some(m) = &self.views.music {
+                        m.volume_changed(&self.ui)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ai(&mut self, tool: usize, mut update: ai::Update) -> Result<()> {
+        // Sent before the user switched it off.
+        if !self.wanted(tool) {
+            return Ok(());
+        }
+        if let ai::Update::Activity(a) = &mut update {
+            a.reply = a.reply.take().filter(|_| self.config.replies);
+        }
+        if self.views.ai.is_none() {
+            let mut view = Ai::new(&self.ui, &self.main, &self.bubble)?;
+            view.numbers = self.config.numbers;
+            self.views.ai = Some(view);
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let first = !view.heard(tool);
+        let news = view.apply(&self.ui, tool, update)?;
+        self.sync_ai();
+        if first
+            && self.views.menu.as_ref().is_some_and(|m| m.page == Page::Ai)
+            && self.state.view() == View::Expanded(Kind::Menu)
+        {
+            self.fill_menu(Page::Ai, None)?;
+        }
+        if first {
+            self.fill_settings(Some(Page::Ai), None)?;
+        }
+        // No need to announce what the user is already looking at.
+        let seen = self.state.view() == View::Expanded(Kind::Ai) || self.opened.is_some_and(|o| o.pair);
+        let reading = (self.hover || self.typing()) && seen;
+        if let Some(news) = news.filter(|n| !launch::in_front(&n.pids) && (n.waiting || !reading)) {
+            if self.config.visit_done && !news.waiting {
+                self.errand.hear(Why::Done, Instant::now());
+            }
+            if let Some(view) = &mut self.views.ai {
+                view.announce(&self.ui, Some(news))?;
+            }
+            return self.alert(Kind::Ai);
+        }
+        if self.views.ai.as_ref().is_some_and(Ai::answered) {
+            return self.end_alert();
+        }
+        self.shown = None;
+        self.refresh()
+    }
+
+    fn wanted(&self, tool: usize) -> bool {
+        tool_wanted(&self.config, tool)
+    }
+
+    fn desk(&mut self, desk: ai::Desk) -> Result<()> {
+        if !self.config.replies || !self.wanted(desk.from) {
+            return Ok(());
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        view.seat(&self.ui, desk)?;
+        self.desks()
+    }
+
+    /// Follows finished sessions that wait for a reply.
+    fn desks(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let (left, watch) = view.sort_desks(&self.ui)?;
+        if watch { self.start(Timer::Desks, Duration::from_secs(1)) } else { self.stop(Timer::Desks) }
+        if left { self.refresh() } else { Ok(()) }
+    }
+
+    fn typing(&self) -> bool {
+        self.views.ai.as_ref().is_some_and(Ai::typing) || self.views.todo.as_ref().is_some_and(Todo::typing)
+    }
+
+    fn typed(&mut self, unit: u16) -> Result<()> {
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            if view.key(&self.ui, unit)? {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    view.paste(&self.ui, &text)?;
+                }
+            }
+            // A task more makes the card taller.
+            return self.refresh();
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let asked = view.has_asks();
+        if view.key(&self.ui, unit)? {
+            if let Some(text) = window::clipboard(self.windows.input) {
+                view.paste(&self.ui, &text)?;
+            }
+        }
+        if asked && !view.has_asks() {
+            return self.asked();
+        }
+        self.refresh()
+    }
+
+    /// The user went to another window. What was written stays.
+    fn unfocused(&mut self) -> Result<()> {
+        self.keys = None;
+        if !self.typing() {
+            return Ok(());
+        }
+        if let Some(view) = self.views.ai.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if let Some(view) = self.views.todo.as_mut().filter(|v| v.typing()) {
+            view.stop_typing(&self.ui)?;
+        }
+        if !self.hover {
+            self.start(Timer::Close, CLOSE);
+        }
+        self.refresh()
+    }
+
+    fn ask(&mut self, ask: ai::Ask) -> Result<()> {
+        if !self.wanted(ask.from) {
+            return Ok(());
+        }
+        // With its window in front the tool's own prompt is right there.
+        // Not keeping the question leaves the decision to that prompt.
+        if launch::in_front(&ask.pids) {

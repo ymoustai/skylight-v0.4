@@ -1,0 +1,250 @@
+﻿                // Nothing was looked up, so nothing will arrive.
+                m.set_lyrics(&self.ui, vec![])?;
+            }
+            m.set_players(&self.ui, players)?;
+        }
+        if playing {
+            self.stop(Timer::Rest);
+            self.rest(false);
+            self.state.set_live(Kind::Music, true);
+        } else {
+            self.start(Timer::Rest, REST);
+        }
+        self.refresh()
+    }
+
+    fn rest(&mut self, resting: bool) {
+        if let Some(m) = &mut self.views.music {
+            m.rest(resting);
+        }
+        self.shown = None;
+    }
+
+    /// New resolution, scale or wake from sleep.
+    fn display_changed(&mut self) -> Result<()> {
+        self.windows.place()?;
+        if (self.windows.real_scale() - self.ui.scale).abs() > 0.01 {
+            // Everything is drawn for one scale, so begin afresh.
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).arg(AGAIN).spawn().is_ok() {
+                    os::quit();
+                }
+            }
+            return Ok(());
+        }
+        self.refresh()
+    }
+
+    /// Activity at input-window x (in DIPs) while closed.
+    fn under(&mut self, x: f32) -> Option<Kind> {
+        let view = self.state.view();
+        let beyond = x > self.size(view).0 + GAP / 2.0;
+        if matches!(view, View::Bar { .. }) && self.on_tasks(view, x) {
+            return Some(Kind::Todo);
+        }
+        let den = self.den(view);
+        match view {
+            View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } if beyond => Some(kind),
+            View::Compact { main, .. } => Some(main),
+            View::Bar { music, ai, .. } => {
+                let edge = match self.camera.filter(|_| self.split()) {
+                    // Split, the middle of the camera parts the two.
+                    Some(c) => self.wings(view).0 + c.width / 2.0,
+                    // Centred, should the body be wider than the two.
+                    None => {
+                        let (first, second) = self.parts(view);
+                        let own = self.extras.width();
+                        own + first + (self.size(view).0 - den - own - first - second).max(0.0) / 2.0
+                    }
+                };
+                if music && (x < edge || !ai) { Some(Kind::Music) } else { ai.then_some(Kind::Ai) }
+            }
+            _ => None,
+        }
+    }
+
+    /// Offers a pointer event to the open view.
+    fn offer(&mut self, what: Pointer, x: f32, y: f32) -> Result<bool> {
+        let View::Expanded(kind) = self.state.view() else { return Ok(false) };
+        let from = self.inset(kind);
+        let (x, y) = (x - from, y - self.below());
+        let view = self.views.get(kind);
+        let used = view.map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        if what != Pointer::Up {
+            if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
+                bead.follow(&self.ui, (from + x, y))?;
+            }
+        }
+        if what == Pointer::Down && kind == Kind::Todo && self.views.todo.as_ref().is_some_and(Todo::striking) {
+            self.start(Timer::Cross, CROSSED);
+        }
+        Ok(used)
+    }
+
+    fn down(&mut self, x: f32, y: f32) -> Result<()> {
+        self.pressed = true;
+        self.pull = Pull::default();
+        if !matches!(self.state.view(), View::Expanded(_)) {
+            // Opens when let go, unless it is dragged first.
+            self.stop(Timer::Open);
+            self.spent = false;
+            self.press = os::pointer();
+            return Ok(());
+        }
+        if self.on_gear(x, y) {
+            self.spent = true;
+            self.light(false)?;
+            return self.open_settings(Page::Look);
+        }
+        if !self.on_island(x, y) {
+            self.spent = true;
+            return Ok(());
+        }
+        // With two sides, the one pressed is in use from now on.
+        if let Some(kind) = self.side(x) {
+            self.state.open(kind);
+        }
+        let asked = self.views.ai.as_ref().is_some_and(Ai::has_asks);
+        self.spent = self.offer(Pointer::Down, x, y)?;
+        self.press = os::pointer().filter(|_| !self.spent);
+        self.focus_changed();
+        let link = self.views.call.as_mut().and_then(Call::take);
+        let link = link.or_else(|| self.views.update.as_mut().and_then(|v| v.take()));
+        if let Some(pick) = link.or_else(|| self.views.menu.as_mut().and_then(Menu::take)) {
+            return self.picked(pick, false);
+        }
+        if asked && !self.views.ai.as_ref().is_some_and(Ai::has_asks) {
+            // That was the last question.
+            return self.asked();
+        }
+        self.refresh()
+    }
+
+    fn moved(&mut self, x: f32, y: f32) -> Result<()> {
+        if let (Some(from), Some(at)) = (self.press, os::pointer()) {
+            let by = |a: i32, b: i32| (a - b) as f32 / self.ui.scale;
+            self.pull.drag((by(from.0, at.0), by(from.1, at.1)), Instant::now());
+            return if self.pull.pulling() { self.give(24) } else { Ok(()) };
+        }
+        self.light(self.on_gear(x, y))?;
+        // Settings light up the row under the pointer.
+        if self.pressed || self.state.view() == View::Expanded(Kind::Menu) {
+            self.offer(Pointer::Move, x, y)?;
+        }
+        // Closing brings the bar back under a pointer that did not move.
+        let at = os::pointer();
+        if self.parked.is_some_and(|p| Some(p) == at) {
+            return Ok(());
+        }
+        self.parked = None;
+        if self.area != self.drawn && self.on_island(x, y) {
+            self.area = self.drawn;
+            self.fit()?;
+        }
+        let on = self.on_pet(x, y);
+        let was = std::mem::replace(&mut self.petted, on);
+        if self.petted && !was {
+            self.mind.pet(Instant::now());
+            // It would be gone from sight if the island opened now.
+            self.stop(Timer::Open);
+            self.follow_pet()?;
+        } else if was && !self.petted && self.hover && !matches!(self.state.view(), View::Expanded(_)) {
+            self.start(Timer::Open, OPEN);
+        }
+        if !self.hover {
+            self.hover = true;
+            self.mind.stir(Instant::now());
+            // A paused song may have been put away to save memory.
+            #[cfg(target_os = "macos")]
+            media::wake();
+            os::watch_leave(&self.windows)?;
+            self.stop(Timer::Close);
+            // Over an app it may only be in passing.
+            if !self.petted {
+                self.start(Timer::Open, if self.state.peeking() { LINGER } else { OPEN });
+            }
+            self.refresh()?;
+        }
+        if !self.pull.busy() && self.stretchy() && !self.fixed() {
+            let half = (self.end() - self.drawn.0).max(1.0) / 2.0;
+            let to = pull::lean((x + self.start_x - self.drawn.0) / half - 1.0);
+            // Whole pixels, so text stays sharp.
+            let to = (to * self.ui.scale).round() / self.ui.scale;
+            if to != self.lean {
+                self.lean = to;
+                self.main.lean(&self.ui, to)?;
+                self.bubble.lean(&self.ui, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stretchy(&self) -> bool {
+        self.ui.motion && self.config.stretchy
+    }
+
+    /// The quick settings are a menu and not one of the cards, so they stay
+    /// where they are and lead nowhere to the side.
+    fn fixed(&self) -> bool {
+        self.state.view() == View::Expanded(Kind::Menu)
+    }
+
+    /// Bends as far as it is pulled.
+    fn give(&mut self, ms: u64) -> Result<()> {
+        if !self.stretchy() {
+            return Ok(());
+        }
+        if self.pull.sideways() && self.fixed() {
+            return Ok(());
+        }
+        let free = !self.pull.sideways() || self.state.can_swipe();
+        let bend = self.pull.bend(self.drawn.2, free);
+        self.main.bend(&self.ui, bend, ms)?;
+        self.bubble.bend(&self.ui, Bend { shift: bend.shift, ..Bend::default() }, ms)
+    }
+
+    /// Springs back with the speed it had.
+    fn relax(&mut self, speed: f32) -> Result<()> {
+        self.lean = 0.0;
+        if !self.stretchy() {
+            return Ok(());
+        }
+        let speed = if self.fixed() { 0.0 } else { speed };
+        self.main.relax(&self.ui, speed)?;
+        self.bubble.relax(&self.ui, speed)
+    }
+
+    /// A gesture went far enough.
+    fn step(&mut self, step: Step, speed: f32) -> Result<()> {
+        if step == Step::Up {
+            self.put_away()?;
+        } else {
+            self.state.swipe(step == Step::Next);
+            self.refresh()?;
+            self.main.enter(&self.ui, if step == Step::Next { 1.0 } else { -1.0 })?;
+        }
+        self.relax(speed)
+    }
+
+    /// Closes an open island, and hides a closed one.
+    fn put_away(&mut self) -> Result<()> {
+        self.stop(Timer::Open);
+        if let Some(view) = &mut self.views.ai {
+            view.drop_asks();
+        }
+        if matches!(self.state.view(), View::Expanded(_)) {
+            self.state.close();
+            self.parked = os::pointer();
+            // Over an app the bar does not stay without the pointer.
+            self.start(Timer::Close, CALLED);
+        } else if self.state.peeking() {
+            self.state.peek(false);
+        } else {
+            self.state.hide();
+        }
+        self.end_alert()
+    }
+
+    /// True over the island itself, not over what it left behind.
+    fn on_island(&self, x: f32, y: f32) -> bool {
+        let x = x + self.start_x;

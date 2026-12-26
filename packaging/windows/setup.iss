@@ -4,7 +4,7 @@
 
 ; Another name and id make a copy for trying it out.
 #ifndef App
-  #define App "Skylight"
+  #define App "Windows Island"
   #define Id "6B0B7C52-6C0E-4E0B-9C55-0F3D7A3B8E21"
 #endif
 
@@ -14,7 +14,7 @@ AppName={#App}
 AppVersion={#Version}
 AppVerName={#App} {#Version}
 VersionInfoVersion={#Version}
-DefaultDirName={localappdata}\{#App}
+DefaultDirName={localappdata}\Skylight
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
@@ -32,7 +32,7 @@ UninstallDisplayName={#App}
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\..\target
-OutputBaseFilename={#App}Setup
+OutputBaseFilename=SkylightSetup
 
 [Messages]
 FinishedLabel=[name] is installed.%n%nIt asks before connecting to new AI tools. You can change your choice in settings under "AI tools".
@@ -55,7 +55,7 @@ Source: "path.ps1"; Flags: dontcopy
 Name: "{userprograms}\{#App}"; Filename: "{app}\skylight.exe"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#App}"; ValueData: """{app}\skylight.exe"""; Tasks: startup; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Skylight"; ValueData: """{app}\skylight.exe"""; Tasks: startup; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\skylight.exe"; Description: "Open {#App}"; Flags: nowait postinstall skipifsilent

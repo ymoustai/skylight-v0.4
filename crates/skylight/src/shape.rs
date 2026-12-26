@@ -47,6 +47,10 @@ pub struct Shape {
     skin: ContainerVisual,
     /// The views, cut to the box of the body, and in `hold` to its corners.
     frame: ContainerVisual,
+    /// Theme decorations above the views, still clipped to the island shape.
+    front: ContainerVisual,
+    /// Interactive music controls and lyrics above theme decorations.
+    pub overlay: ContainerVisual,
     hold: ContainerVisual,
     corner: Corner,
     paint: Option<Paint>,
@@ -184,12 +188,18 @@ impl Shape {
         let lodge = c.CreateContainerVisual()?;
         lodge.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         frame.Children()?.InsertAtTop(&lodge)?;
+        let front = c.CreateContainerVisual()?;
+        front.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        frame.Children()?.InsertAtTop(&front)?;
+        let overlay = c.CreateContainerVisual()?;
+        overlay.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        frame.Children()?.InsertAtTop(&overlay)?;
         frame.SetClip(&c.CreateGeometricClipWithGeometry(&body)?)?;
         let pinned = c.CreateContainerVisual()?;
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let me = Self {
-            size: to, place, body, root, skin, frame, hold, corner: Corner::Round, paint: None, content, lodge, pinned,
+            size: to, place, body, root, skin, frame, front, overlay, hold, corner: Corner::Round, paint: None, content, lodge, pinned,
             low: 0.0, aside: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size, center,
             #[cfg(windows)]
             polished: None,
@@ -349,6 +359,7 @@ impl Shape {
         });
         if !same {
             self.skin.Children()?.RemoveAll()?;
+            self.front.Children()?.RemoveAll()?;
             let paint = self.build(ui, back, notch, theme, under)?;
             paint.seal(ui, self.sealed, None)?;
             self.paint = Some(paint);
@@ -591,12 +602,12 @@ impl Shape {
         paint.lines.push(outline.clone());
         if let Some(ribbon) = &paint.ribbon {
             self.follow(ui, &ribbon.bow, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
-            put.InsertAtTop(&ribbon.bow)?;
+            self.front.Children()?.InsertAtTop(&ribbon.bow)?;
         }
         if let Some(angel) = &paint.angel {
             for (corner, way) in angel.corners.iter().zip(["-", "+"]) {
                 self.follow(ui, corner, "Offset", &format!("Vector3(p.x {way} b.Size.X / 2, 0, 0)"))?;
-                put.InsertAtTop(corner)?;
+                self.front.Children()?.InsertAtTop(corner)?;
             }
         }
         if !notch {
@@ -752,21 +763,21 @@ impl Shape {
         if let Some(tree) = paint.tree.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &tree.top, "Offset", "Vector3(p.x, 0, 0)")?;
             self.follow(ui, &tree.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
-            put.InsertAtTop(&tree.root)?;
+            self.front.Children()?.InsertAtTop(&tree.root)?;
         }
         if let Some(ribbon) = paint.ribbon.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &ribbon.middle, "Offset", "Vector3(p.x, 0, 0)")?;
-            put.InsertAtTop(&ribbon.inside)?;
+            self.front.Children()?.InsertAtTop(&ribbon.inside)?;
         }
         if let Some(angel) = paint.angel.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &angel.middle, "Offset", "Vector3(p.x, 0, 0)")?;
             self.follow(ui, &angel.heart, "Offset", "Vector3(p.x, (b.Size.Y - p.up) / 2, 0)")?;
-            put.InsertAtTop(&angel.inside)?;
+            self.front.Children()?.InsertAtTop(&angel.inside)?;
         }
         if let Some(snow) = paint.snow.as_ref().filter(|_| part == Part::Body) {
             self.follow(ui, &snow.sky, "Offset", "Vector3(p.x, 0, 0)")?;
             self.follow(ui, &snow.floor, "Offset", "Vector3(p.x, b.Size.Y - p.up, 0)")?;
-            put.InsertAtTop(&snow.root)?;
+            self.front.Children()?.InsertAtTop(&snow.root)?;
         }
 
         let Some(camera) = paint.camera else { return Ok(()) };

@@ -1,0 +1,250 @@
+﻿        let text = current.text();
+        for (end, _) in text.match_indices('\n') {
+            if let Some(live) = Config::update(&text[..=end], &current) {
+                assert_eq!(live, current, "{}", &text[..=end]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_half_written_language_keeps_the_current_one() {
+        // English until another is picked, but a file that follows the desktop still does.
+        assert_eq!(Config::default().lang, Lang::English);
+        assert_eq!(Config::update("language = system\n", &Config::default()).unwrap().lang, Lang::System);
+        let current = Config { lang: Lang::Chinese, ..Config::default() };
+        assert!(Config::update("language = chi\n", &current).is_none());
+        assert_eq!(Config::update("language = english\n", &current).unwrap().lang, Lang::English);
+        assert_eq!(Config::update("language = turkish\n", &current).unwrap().lang, Lang::Turkish);
+        assert_eq!(Config::update("language = khmer\n", &current).unwrap().lang, Lang::Khmer);
+    }
+
+    #[test]
+    fn external_settings_update_the_live_config_without_resetting_omitted_keys() {
+        let current = Config { notch: true, wide: false, ..Config::default() };
+        let updated = Config::update("wide = yes\n", &current).unwrap();
+        assert!(updated.wide);
+        assert!(updated.notch);
+    }
+
+    #[test]
+    fn malformed_and_partial_lines_reject_the_whole_update() {
+        let current = Config::default();
+        assert!(Config::update("notch = no\nwide", &current).is_none());
+        assert!(Config::update("notch = no\nthis line is half-written", &current).is_none());
+        assert!(Config::update("notch = perhaps\n", &current).is_none());
+        assert!(Config::update("", &current).is_none());
+    }
+
+    #[test]
+    fn settings_window_save_keeps_an_external_edit() {
+        let before = Config::default();
+        let changed = Config { wide: false, ..before.clone() };
+        let latest = before.text().replace("theme_snow = no", "theme_snow = yes");
+        let merged = merge_changes(&before.text(), &changed.text(), &latest);
+        let result = Config::parse(&merged);
+        assert!(!result.wide);
+        assert!(result.theme.snow);
+    }
+
+    #[test]
+    fn a_save_goes_through_and_leaves_odd_lines_alone() {
+        let dir = temp_dir("odd");
+        let target = dir.join("settings.txt");
+        let before = Config::default();
+        let own = Config { wide: false, ..before.clone() };
+        for odd in ["notch = yes\nunfinished\n", "lyrics = Yes\nlow_battery = 25.5\n", "# only a note\n", " \n", ""] {
+            fs::write(&target, odd).unwrap();
+            own.save_changes_at(&before, &target, &SaveTracker::new()).unwrap();
+            let after = fs::read_to_string(&target).unwrap();
+            assert!(!Config::parse(&after).wide, "{odd}");
+            assert!(after.contains(odd.trim()), "{odd}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_value_that_makes_no_sense_leaves_the_default() {
+        assert_eq!(Config::parse("lyrics = Yes\nconnect_ai_tool = maybe\nmemory = some"), Config::default());
+    }
+
+    #[test]
+    fn own_save_tracker_handles_rapid_saves_delayed_events_and_reverts() {
+        let tracker = SaveTracker::new();
+        let a = "wide = yes\n";
+        let b = "wide = no\n";
+        let c = "notch = yes\n";
+        let d = "notch = yes\nwide = no\n";
+
+        // Rapid saves A then B: delayed/duplicate OS events for B stay ignored.
+        tracker.begin_commit(a);
+        tracker.begin_commit(b);
+        let gen_b = tracker.generation();
+        assert!(tracker.should_ignore(gen_b, b));
+        assert!(tracker.should_ignore(gen_b, b));
+
+        // External edit C is delivered and clears B's marker so reverting to B is noticed.
+        assert!(!tracker.should_ignore(gen_b, c));
+        assert!(!tracker.should_ignore(gen_b, b));
+
+        // Concurrent save D starting after seen_gen keeps D's marker intact.
+        tracker.begin_commit(b);
+        let seen_gen = tracker.generation();
+        tracker.begin_commit(d);
+        assert!(!tracker.should_ignore(seen_gen, c));
+        assert!(tracker.should_ignore(tracker.generation(), d));
+    }
+
+    #[test]
+    fn update_handles_blank_lines_bom_crlf_tabs_and_rejects_empty_keys() {
+        let current = Config::default();
+        let text = "\u{feff}# header = ignored\r\n\r\nwide = no\r\n\r\ntheme_picture_place = 120\t25\t75\r\nfuture_key = 42\r\n\r\n";
+        let updated = Config::update(text, &current).unwrap();
+        assert!(!updated.wide);
+        assert_eq!(updated.theme.spots[0], Spot { zoom: 120, across: 25, down: 75 });
+        assert!(Config::update("# only = a comment\n\n", &current).is_none());
+        assert!(Config::update("= value\n", &current).is_none());
+        assert!(Config::update("   = value\n", &current).is_none());
+        assert!(Config::update("wide = no\n\n= oops\n", &current).is_none());
+    }
+
+    #[test]
+    fn merge_changes_updates_duplicate_keys_and_preserves_unknown_keys_and_comments() {
+        let before = Config::default();
+        let changed = Config { wide: false, ..before.clone() };
+        let latest = "\u{feff}# my note\n\nwide = no\nwide = yes\ntheme_snow = yes\nfuture_key = keep\n";
+        let merged = merge_changes(&before.text(), &changed.text(), latest);
+        assert!(!Config::parse(&merged).wide);
+        assert!(Config::parse(&merged).theme.snow);
+        assert!(merged.contains("# my note"));
+        assert!(merged.contains("future_key = keep"));
+        assert_eq!(merged.matches("wide =").count(), 1);
+    }
+
+    #[test]
+    fn event_filter_handles_rename_directions_rescan_and_nested_paths() {
+        let dir = Path::new("/tmp/skylight-filter");
+        let target = dir.join("settings.txt");
+        let name = OsStr::new("settings.txt");
+        let ev = |kind, paths: Vec<PathBuf>| notify::Event { kind, paths, attrs: Default::default() };
+
+        assert!(is_relevant_event(&ev(EventKind::Create(notify::event::CreateKind::File), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::To)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Any)), vec![target.clone()]), dir, dir, name));
+        assert!(is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![dir.join("tmp"), target.clone()]), dir, dir, name));
+
+        // Renaming settings.txt away to backup must not trigger a reload.
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::From)), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Name(RenameMode::Both)), vec![target.clone(), dir.join("settings.txt.bak")]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Access(notify::event::AccessKind::Any), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Remove(notify::event::RemoveKind::File), vec![target.clone()]), dir, dir, name));
+        assert!(!is_relevant_event(&ev(EventKind::Modify(ModifyKind::Any), vec![dir.join("backgrounds").join("settings.txt")]), dir, dir, name));
+
+        // Rescan events (e.g. inotify queue overflow) always trigger a safe re-read.
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(is_relevant_event(&rescan, dir, dir, name));
+    }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "skylight-cfg-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file_and_rolls_back_on_failure() {
+        let dir = temp_dir("atomic");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+
+        Config::write_with_tracker(&target, "wide = yes\n", &tracker).unwrap();
+        Config::write_with_tracker(&target, "wide = no\n", &tracker).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "wide = no\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Replacing a directory with a file fails; temp file must be cleaned up and marker rolled back.
+        let blocked = dir.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        assert!(Config::write_with_tracker(&blocked, "notch = yes\n", &tracker).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(tracker.state().last_saved.as_deref(), Some("wide = no\n"));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_changes_merges_external_edits_and_returns_updated_config() {
+        let dir = temp_dir("merge");
+        let target = dir.join("settings.txt");
+        let tracker = SaveTracker::new();
+        let before = Config::default();
+        fs::write(&target, before.text().replace("theme_snow = no", "theme_snow = yes")).unwrap();
+
+        let own = Config { wide: false, ..before.clone() };
+        let merged = own.save_changes_at(&before, &target, &tracker).unwrap().unwrap();
+        assert!(merged.theme.snow);
+        assert!(!merged.wide);
+
+        let disk = Config::parse(&fs::read_to_string(&target).unwrap());
+        assert!(disk.theme.snow);
+        assert!(!disk.wide);
+
+        // No leftover temp files.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_saves_stay_valid_without_temp_leaks() {
+        let dir = temp_dir("concurrent");
+        let target = dir.join("settings.txt");
+        let tracker = Arc::new(SaveTracker::new());
+        let base = Config::default();
+        fs::write(&target, base.text()).unwrap();
+
+        let t1 = {
+            let (target, tracker, base) = (target.clone(), Arc::clone(&tracker), base.clone());
+            thread::spawn(move || {
+                for i in 0..15 {
+                    let next = Config { notch: i % 2 == 0, ..base.clone() };
+                    next.save_changes_at(&base, &target, &tracker).unwrap();
+                }
+            })
+        };
+        let t2 = {
+            let (target, tracker, base) = (target.clone(), Arc::clone(&tracker), base.clone());
+            thread::spawn(move || {
+                for i in 0..15 {
+                    let next = Config { wide: i % 2 == 1, ..base.clone() };
+                    next.save_changes_at(&base, &target, &tracker).unwrap();
+                }
+            })
+        };
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_text = fs::read_to_string(&target).unwrap();
+        let final_cfg = Config::update(&final_text, &base).unwrap();
+        // Both threads finish on i = 14: notch = true, wide = false.
+        assert!(final_cfg.notch);
+        assert!(!final_cfg.wide);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rollback_does_not_resurrect_marker_after_external_observation() {
+        let tracker = SaveTracker::new();
+        let a = "wide = yes\n";
+        let b = "wide = no\n";
+        let c = "notch = yes\n";
+
+        let _ = tracker.begin_commit(a);
+        let (gen_b, prev) = tracker.begin_commit(b);
+        // Simulate watcher observing external edit C between failed rename and rollback.

@@ -1,0 +1,157 @@
+﻿            *shade = recolour(*shade, what, if what == Slide::Hue { to as f32 / 360.0 } else { part });
+            draft.tint = from_hsv(shade.0, shade.1, shade.2);
+        }
+        Slide::LineHue | Slide::LineRich => {
+            let shade = &mut shades[1];
+            *shade = match what {
+                Slide::LineHue => ((to as f32 / 360.0).min(0.999), if shade.1 < 0.08 { 0.9 } else { shade.1 }, 1.0),
+                _ => (shade.0, part, 1.0),
+            };
+            draft.line = from_hsv(shade.0, shade.1, shade.2);
+        }
+        Slide::Low | Slide::Work | Slide::Rest | Slide::Visits | Slide::Black => {}
+    }
+}
+
+fn apply_external_ai_consent(before: &Config, incoming: &mut Config) {
+    if !before.hooked && incoming.hooked {
+        incoming.hooked = false;
+    }
+    if !before.agent && incoming.agent {
+        incoming.agent = false;
+    }
+    // Command approval prompts may only be changed explicitly in the settings window.
+    incoming.commands = before.commands;
+}
+
+fn external_ai_disconnects(before: &Config, now: &Config) -> [bool; 3] {
+    [
+        before.hooked && !now.hooked,
+        before.logged && !now.logged,
+        before.agent && !now.agent,
+    ]
+}
+
+fn save_error_message(error: &std::io::Error) -> String {
+    fill(tr("Settings were not saved: {error}"), &[("error", &error)])
+}
+
+fn disconnect_error_message(tool: usize, error: &std::io::Error) -> String {
+    fill(tr("{} was not disconnected: {error}"), &[("", &ai::name(ai::TOOLS[tool])), ("error", &error)])
+}
+
+fn ai_row_note(
+    trouble: Option<&str>,
+    disconnect_trouble: Option<&str>,
+    tool_name: &str,
+    default_note: &str,
+) -> String {
+    trouble
+        .filter(|t| t.contains(tool_name))
+        .or(disconnect_trouble)
+        .unwrap_or(default_note)
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_emoji_or_emoticon_can_be_the_icon() {
+        for text in ["\u{1f98a}", ":)", "=)", r"Â¯\_(ãƒ„)_/Â¯", " ^_^\n"] {
+            assert_eq!(short(text).as_deref(), Some(text.trim()), "{text}");
+        }
+        for text in ["", "two words", "abcdefghijklmnopq"] {
+            assert_eq!(short(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_calls_page_asks_for_one_thing_at_a_time() {
+        let links = |items: &[Item]| items.iter().filter(|i| matches!(i, Item::Link { .. })).count();
+        let page = talk_items(true, false, &Stage::Offer, None, false, None, None);
+        assert_eq!((page.len(), links(&page)), (5, 1));
+        let both = || Some(guide::messages(None, false));
+        assert_eq!(links(&talk_items(true, false, &Stage::Offer, None, false, None, both())), 2);
+        // A step has the page to itself.
+        let trouble = Stage::Trouble(sources::voice::Trouble::NotLetIn);
+        assert!(matches!(&talk_items(true, false, &trouble, Some(Step::Make), false, None, both())[..], [Item::Guide(_)]));
+        // Once connected there is nothing left to guide to.
+        let on = talk_items(true, true, &Stage::On, Some(Step::Approve), true, None, None);
+        assert!(links(&on) == 1 && matches!(&on[4], Item::Row(r) if r.pick == Some(Pick::RemoveApp)));
+        // That says nothing about the guide to messages.
+        assert!(matches!(&talk_items(true, false, &Stage::On, Some(Step::Turn), false, None, both())[..], [Item::Guide(_)]));
+    }
+
+    #[test]
+    fn hue_shows_even_from_black() {
+        let c = recolour((0.0, 0.0, 0.0), Slide::Hue, 0.6);
+        let [r, _, b] = from_hsv(c.0, c.1, c.2);
+        assert!(b > r + 20);
+        // Going dark and back again keeps the colour.
+        let dark = recolour(c, Slide::Light, 0.0);
+        assert_eq!(recolour(dark, Slide::Light, 0.5).0, c.0);
+    }
+
+    #[test]
+    fn external_ai_edits_disconnect_disabled_tools_and_never_enable_hooks() {
+        let all_off = Config { hooked: false, logged: false, agent: false, commands: true, ..Config::default() };
+        let mut incoming_on = Config { hooked: true, logged: true, agent: true, commands: false, ..Config::default() };
+        apply_external_ai_consent(&all_off, &mut incoming_on);
+        assert!(!incoming_on.hooked);
+        assert!(!incoming_on.agent);
+        assert!(incoming_on.commands);
+        assert!(incoming_on.logged);
+        assert_eq!(external_ai_disconnects(&all_off, &incoming_on), [false, false, false]);
+
+        let all_on = Config { hooked: true, logged: true, agent: true, commands: true, ..Config::default() };
+        let mut incoming_off = all_off.clone();
+        apply_external_ai_consent(&all_on, &mut incoming_off);
+        assert_eq!(external_ai_disconnects(&all_on, &incoming_off), [true, true, true]);
+        assert_eq!(
+            external_ai_disconnects(&all_on, &Config { hooked: false, logged: true, agent: true, ..all_on.clone() }),
+            [true, false, false],
+        );
+    }
+
+    #[test]
+    fn error_messages_say_what_went_wrong() {
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        assert!(save_error_message(&denied).contains("denied"));
+        let msg = disconnect_error_message(0, &denied);
+        assert!(msg.contains(&ai::name(ai::TOOLS[0])));
+        assert!(msg.contains("denied"));
+    }
+
+    #[test]
+    fn disconnect_trouble_persists_through_config_refresh_for_all_tools() {
+        let err0 = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied0");
+        let err2 = std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed2");
+        let name0 = ai::name(ai::TOOLS[0]);
+        let name2 = ai::name(ai::TOOLS[2]);
+
+        let mut disconnect_trouble = [
+            Some(disconnect_error_message(0, &err0)),
+            None,
+            Some(disconnect_error_message(2, &err2)),
+        ];
+
+        // Subsequent Event::Config calls fill_settings(None, None), passing trouble = None.
+        // Both tool 0 and tool 2 failures must remain visible without discarding either one.
+        let note0 = ai_row_note(None, disconnect_trouble[0].as_deref(), &name0, "Off");
+        let note2 = ai_row_note(None, disconnect_trouble[2].as_deref(), &name2, "Off");
+        assert!(note0.contains(&name0) && note0.contains("denied0"));
+        assert!(note2.contains(&name2) && note2.contains("malformed2"));
+
+        // A transient trouble for tool 0 overrides only tool 0, leaving tool 2 intact.
+        let fresh0 = format!("{name0} was not changed: busy");
+        assert_eq!(ai_row_note(Some(&fresh0), disconnect_trouble[0].as_deref(), &name0, "Off"), fresh0);
+        assert_eq!(ai_row_note(Some(&fresh0), disconnect_trouble[2].as_deref(), &name2, "Off"), note2);
+
+        // Once resolved, the row reverts to its normal note.
+        disconnect_trouble[0] = None;
+        assert_eq!(ai_row_note(None, disconnect_trouble[0].as_deref(), &name0, "Off"), "Off");
+        assert_eq!(ai_row_note(None, disconnect_trouble[2].as_deref(), &name2, "Off"), note2);
+    }
+}

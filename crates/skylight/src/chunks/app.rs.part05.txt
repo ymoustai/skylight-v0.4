@@ -1,0 +1,250 @@
+﻿                self.seam.redraw(&self.ui, |c| c.line((0.5, 0.0), (0.5, tall), 1.0, &c.white(0.12)?))?;
+            }
+        }
+        self.seam.show(&self.ui, halves)?;
+
+        let open = matches!(view, View::Expanded(_));
+        // Split and closed, everything is in the row of the camera. Else it is
+        // below it.
+        let beside = split && !open;
+        let lift = if beside { (row(below) - PILL) / 2.0 } else { below };
+        self.main.lower(&self.ui, lift)?;
+        // The views stay in the middle of what the pet leaves them.
+        self.main.shift(&self.ui, if split { 0.0 } else { -den / 2.0 })?;
+        self.bubble.hang(&self.ui, if beside { 0.0 } else { below })?;
+        self.bubble.lower(&self.ui, if beside { lift } else { 0.0 })?;
+        // Under the camera the closed bar keeps the pill's round, though the
+        // body is taller. Beside it, the corners are like the camera's.
+        let round = if beside { NOTCH_ROUND } else { PILL / 2.0 };
+        self.main.tighten(&self.ui, self.camera.filter(|_| !open).map(|_| round))?;
+        // Opening never makes it narrower, or its ends would slip away from
+        // under the pointer.
+        let brief = view == View::Expanded(Kind::Status);
+        // Where the content begins, and the width and shift of the body.
+        let (start, wide, shift) = match self.camera {
+            // The ends of a split bar are not evenly placed round the camera, so
+            // what opens from it has to reach both, and hold its own content.
+            Some(c) if split && open => match card {
+                Some(o) => (o.from, o.width, o.from + o.width / 2.0 - CANVAS.0 / 2.0),
+                None => {
+                    let (one, other) = self.reach(c.width);
+                    let (one, other) = (one.max(size.0 / 2.0), other.max(size.0 / 2.0));
+                    (left(size.0), one + other, (other - one) / 2.0)
+                }
+            },
+            _ => {
+                let wide = if open && !brief { size.0.max(self.rested) } else { size.0 };
+                (left(size.0) + shift, wide, shift)
+            }
+        };
+        self.start_x = start;
+        if !open {
+            self.rested = size.0;
+            if size.1 > 0.0 {
+                self.usual = size.0;
+            }
+        }
+        let grow = if self.hover && !open { 6.0 } else { 0.0 };
+        let drawn = if size.1 > 0.0 { (wide + grow, size.1 + grow / 2.0) } else { size };
+        if size.1 + SPARE > self.windows.room {
+            self.make_room(size.1 + SPARE)?;
+        } else if size.1 != self.drawn.2 && self.windows.room > CANVAS.1 {
+            self.start(Timer::Trim, Duration::from_secs(3));
+        }
+        // Against a camera it is black, whatever the theme is made of.
+        let camera = self.camera.map(|c| c.height);
+        if self.main.meet(camera) | self.bubble.meet(camera) {
+            self.dress()?;
+        }
+        self.main.seal(&self.ui, !matches!(view, View::Expanded(_)))?;
+        self.bubble.seal(&self.ui, true)?;
+
+        self.main.morph(&self.ui, drawn)?;
+        let middle = CANVAS.0 / 2.0;
+        self.main.slide(&self.ui, middle + shift)?;
+        // The quick menu leads to the settings by itself.
+        let geared = open && self.state.wanted() && view != View::Expanded(Kind::Menu);
+        if geared != self.geared {
+            self.geared = geared;
+            self.gear.show(&self.ui, geared)?;
+        }
+        let out = geared || matches!(view, View::Compact { bubble: Some(_), .. } | View::Bar { bubble: Some(_), .. });
+        let long = match view {
+            View::Compact { bubble: Some(kind), .. } | View::Bar { bubble: Some(kind), .. } => {
+                self.views.get(kind).map_or(PILL, |a| a.ball())
+            }
+            _ => PILL,
+        };
+        let width = if open { wide } else { size.0 };
+        // The Angel theme's wings stick out, and what is beside stays clear.
+        let ears = if self.shown_theme().angel { crate::angel::reach(open) } else { 0.0 };
+        let reach = if out { width / 2.0 + ears + GAP + long / 2.0 } else { 0.0 };
+        self.bubble.slide(&self.ui, middle + shift + reach)?;
+        // Smaller while hidden, so its outline never peeks out.
+        // Beside the camera it is no taller than the camera's row.
+        let full = if beside { PILL.min(row(below)) } else { PILL };
+        let ball = if out { full } else { (size.1 - below - 10.0).clamp(0.0, PILL - 10.0) };
+        self.bubble.morph(&self.ui, (if out { long } else { ball }, ball))?;
+
+        // Glass would show what waits behind the main pill.
+        self.bubble.appear(&self.ui, out)?;
+        #[cfg(windows)]
+        self.polish(false)?;
+
+        self.follow_music();
+
+        let from = left(wide) + shift;
+        let bar = match view {
+            View::Compact { .. } | View::Bar { .. } => true,
+            View::Idle => !self.state.quiet,
+            _ => false,
+        };
+        self.perch = None;
+        if let Some(pet) = self.pet.as_mut().filter(|_| bar) {
+            let (x, own) = pet::perch((from, from + wide), den);
+            // Only an empty bar has room to walk.
+            pet.place(&self.ui, x, lift, if den > 0.0 { 0 } else { pet::reach(wide) })?;
+            self.perch = Some(own);
+        }
+        let end = from + wide + if out { ears + GAP + long } else { 0.0 };
+        self.drawn = (from, end, size.1);
+        self.area = if open && self.hover { cover(old, self.drawn) } else { self.drawn };
+        self.watch();
+        #[cfg(target_os = "macos")]
+        self.follow_look();
+        // Out of the way means that even clicks at the very top get through.
+        let gone = self.gone();
+        if gone {
+            self.hover = false;
+        }
+        self.windows.listen(!gone && !self.unseen());
+        self.follow_pet()?;
+        self.follow_keys();
+        self.fit()
+    }
+
+    /// Brings the pet, or sends it away, as the settings have it.
+    fn keep_pet(&mut self) -> Result<()> {
+        if let Some(pet) = self.pet.take() {
+            pet.remove(&self.main)?;
+        }
+        if let Some(animal) = self.config.pet {
+            self.pet = Some(Pet::new(&self.ui, &self.main, animal)?);
+            self.mind.stir(Instant::now());
+        }
+        self.plan_visit();
+        Ok(())
+    }
+
+    pub(super) fn plan_visit(&mut self) {
+        if self.config.pet.is_some() && self.config.visits {
+            self.start(Timer::Visit, Duration::from_secs(u64::from(self.config.visit_minutes) * VISITS[self.visits % VISITS.len()]));
+        } else {
+            self.stop(Timer::Visit);
+        }
+    }
+
+    /// Whether the pet may come by. Not while the island is in use or away for
+    /// good, nor in a call or a round of the focus timer.
+    fn welcome(&self) -> bool {
+        let used = self.hover || self.typing() || matches!(self.state.view(), View::Expanded(_));
+        let away = self.unseen() || (self.gone() && !self.config.alerts);
+        let busy = self.state.is_live(Kind::Call) || self.views.focus.as_ref().is_some_and(Focus::running);
+        !used && !away && !busy
+    }
+
+    /// The pet comes by in a card of its own. New here, it says hello.
+    pub(super) fn visit(&mut self, why: Why) -> Result<()> {
+        let Some(animal) = self.config.pet else { return Ok(()) };
+        if let Some(old) = self.views.visit.take() {
+            old.remove(&self.main)?;
+        }
+        let times = if why == Why::New { 0 } else { self.visits + 1 };
+        self.visits = times;
+        self.views.visit = Some(Visit::new(&self.ui, &self.main, (animal, self.config.nickname(animal)), why, times)?);
+        self.plan_visit();
+        self.alert(Kind::Pet)
+    }
+
+    /// The time of a card is over. The pet comes after it, if it is about
+    /// something the pet should come for.
+    fn follow_up(&mut self) -> Result<()> {
+        // Another card had to wait and comes first.
+        if matches!(self.state.view(), View::Expanded(_)) {
+            return Ok(());
+        }
+        match self.errand.go(Instant::now()) {
+            Some(why) if self.welcome() => self.visit(why),
+            _ => Ok(()),
+        }
+    }
+
+    /// Shows the pet's mood, and looks again when that will change.
+    fn follow_pet(&mut self) -> Result<()> {
+        let seen = self.perch.is_some() && !self.unseen();
+        let now = Instant::now();
+        let acts = self.pet.as_ref().filter(|_| self.ui.motion).map_or(&[][..], Pet::acts);
+        let mood = self.mind.look(now, seen, acts);
+        if let Some(pet) = &mut self.pet {
+            pet.play(&self.ui, seen.then_some(mood))?;
+        }
+        match self.mind.next(now).filter(|_| seen) {
+            Some(after) => self.start(Timer::Pet, after),
+            None => self.stop(Timer::Pet),
+        }
+        Ok(())
+    }
+
+    fn on_pet(&self, x: f32, y: f32) -> bool {
+        let aside = self.pet.as_ref().map_or(0.0, |p| p.aside(&self.ui));
+        let own = x + self.start_x - aside;
+        self.perch.is_some_and(|p| own >= p.0 && own <= p.1) && self.on_island(x, y)
+    }
+
+    /// Made way, and nothing of it shows.
+    fn gone(&self) -> bool {
+        self.state.away() && self.state.view() == View::Hidden
+    }
+
+    /// Looking a few times a second keeps the processor from resting, so only
+    /// while auto hide or the edge of the screen depends on it.
+    #[cfg(target_os = "macos")]
+    fn follow_look(&mut self) {
+        let waiting = self.config.hide != Hide::Off || self.state.away() || (self.config.edge && self.gone());
+        let every = if waiting { LOOK } else { GLANCE };
+        if every != self.looking {
+            self.looking = every;
+            self.start(Timer::Look, every);
+        }
+    }
+
+    /// Height of the canvas. The large one costs memory, so it is never kept.
+    fn make_room(&mut self, height: f32) -> Result<()> {
+        self.windows.room = height;
+        self.main.reach(&self.ui, (CANVAS.0, height))?;
+        self.windows.place()
+    }
+
+    fn fit(&self) -> Result<()> {
+        let (from, to, height) = self.area;
+        self.windows.fit_input(from, to - from, height, self.state.peeking())
+    }
+
+    /// Under a fullscreen app.
+    fn unseen(&self) -> bool {
+        self.fullscreen && !self.config.fullscreen
+    }
+
+    /// Runs the clock and the audio meter only while they are visible.
+    fn follow_music(&self) {
+        let music = self.views.music.as_ref();
+        let heard = music.filter(|m| !self.unseen() && m.wants_levels());
+        self.levels.set(heard.map(|m| m.track().app.as_str()));
+        match music.and_then(Music::next_tick) {
+            Some(after) if !self.unseen() => self.start(Timer::Tick, after),
+            _ => self.stop(Timer::Tick),
+        }
+    }
+
+    fn drain(&mut self) -> Result<()> {
+        while let Ok(event) = self.events.try_recv() {

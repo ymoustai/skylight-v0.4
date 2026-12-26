@@ -144,7 +144,7 @@ impl Windows {
             let common = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
             let visual = CreateWindowExW(
                 common | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT,
-                w!("SkylightVisual"), w!("Skylight"), WS_POPUP,
+                w!("SkylightVisual"), w!("Windows Island"), WS_POPUP,
                 0, 0, 1, 1, None, None, Some(instance), None,
             )?;
             let input = CreateWindowExW(

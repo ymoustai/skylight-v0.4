@@ -1,0 +1,250 @@
+﻿//! Settings: a plain `key = value` file the user can also edit by hand.
+
+use crate::i18n::Lang;
+use crate::pets::{Animal, NICKNAME};
+use crate::sources::bluetooth::Device;
+use skylight_model::{Buds, Thing, Tone};
+use crate::theme::{hex, unhex, Back, Corner, Kit, Spot, Theme, LENT};
+use notify::{event::{ModifyKind, RenameMode}, EventKind, RecursiveMode, Watcher};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SETTLE: Duration = Duration::from_millis(100);
+const MAX_SETTLE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct SaveState {
+    generation: u64,
+    last_saved: Option<String>,
+}
+
+/// Coordinates in-process config writes and lets the watcher ignore Skylight's
+/// own saves without swallowing subsequent external edits.
+struct SaveTracker {
+    write_lock: Mutex<()>,
+    state: Mutex<SaveState>,
+    next_temp: AtomicU64,
+}
+
+impl SaveTracker {
+    fn new() -> Self {
+        Self {
+            write_lock: Mutex::new(()),
+            state: Mutex::new(SaveState::default()),
+            next_temp: AtomicU64::new(0),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SaveState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn generation(&self) -> u64 {
+        self.state().generation
+    }
+
+    /// Marks `text` as the in-flight save and returns its generation and
+    /// previous marker so a failed rename can roll back only if no newer save
+    /// or external observation superseded it.
+    fn begin_commit(&self, text: &str) -> (u64, Option<String>) {
+        let mut state = self.state();
+        state.generation = state.generation.wrapping_add(1);
+        (state.generation, state.last_saved.replace(text.to_owned()))
+    }
+
+    fn rollback(&self, commit_gen: u64, committed: &str, previous: Option<String>) {
+        let mut state = self.state();
+        if state.generation == commit_gen && state.last_saved.as_deref() == Some(committed) {
+            state.last_saved = previous;
+        }
+    }
+
+    /// Returns true if `text` matches Skylight's last completed save. When it
+    /// does not, clears `last_saved` only if no newer save started since
+    /// `seen_gen` was captured, so a later manual revert to the old text is
+    /// still observed without erasing a concurrent save's marker.
+    fn should_ignore(&self, seen_gen: u64, text: &str) -> bool {
+        let mut state = self.state();
+        if state.last_saved.as_deref() == Some(text) {
+            return true;
+        }
+        if state.generation == seen_gen {
+            state.last_saved = None;
+        }
+        false
+    }
+}
+
+fn save_tracker() -> &'static Arc<SaveTracker> {
+    static TRACKER: OnceLock<Arc<SaveTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Arc::new(SaveTracker::new()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Like the rest of the system, which may have animations switched off.
+    Windows,
+    On,
+    Off,
+}
+
+/// When the island gets out of the way by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hide {
+    Off,
+    /// While an app window is where the island is.
+    Apps,
+    /// Until it is called.
+    Always,
+}
+
+/// Where memory use appears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Memory {
+    Off,
+    /// Only in the open island, until memory runs low.
+    Open,
+    /// Always beside the bar as well.
+    Bar,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub theme: Theme,
+    /// Stable ID of the active custom theme, or None when using a built-in preset.
+    pub active_custom: Option<String>,
+    /// Hangs from the edge of the screen instead of floating below it.
+    pub notch: bool,
+    /// In the notch style on a Mac with a camera housing, the closed bar has a
+    /// part on each side of it instead of hanging below.
+    pub notch_split: bool,
+    /// Split, names and titles on the bar in place of the small pill's signs.
+    pub split_long: bool,
+    /// How black the glass of the settings window is, in percent.
+    pub settings_black: u32,
+    /// Stay visible over fullscreen apps.
+    pub fullscreen: bool,
+    pub hide: Hide,
+    /// Resting on the top edge of the screen calls it back.
+    pub edge: bool,
+    /// Alerts show even while it is out of the way.
+    pub alerts: bool,
+    pub motion: Motion,
+    /// Bend and stretch when pulled, and lean towards the pointer.
+    pub stretchy: bool,
+    /// One swipe moves one card, however strong it is.
+    pub single: bool,
+    /// Say when the charger, the power mode or the battery changes.
+    pub power: bool,
+    /// Say when a Bluetooth device comes or goes.
+    pub devices: bool,
+    /// Battery level to warn at.
+    pub low: u32,
+    pub memory: Memory,
+    /// The animal that lives on the closed bar, if one does.
+    pub pet: Option<Animal>,
+    /// The nicknames, in the order of the animals.
+    pub pet_names: Vec<(Animal, String)>,
+    /// It comes by in a card of its own now and then.
+    pub visits: bool,
+    /// About how many minutes until it does so again.
+    pub visit_minutes: u32,
+    /// It also comes when an AI tool is done, and after a notification.
+    pub visit_done: bool,
+    pub visit_notice: bool,
+    /// Slide away when nothing is active instead of leaving an empty pill.
+    pub hide_when_idle: bool,
+    /// Wide bar instead of the small pill.
+    pub wide: bool,
+    /// Look up synced lyrics online (sends title and artist).
+    pub lyrics: bool,
+    /// The full lyrics open beside the player instead of over it.
+    pub lyrics_beside: bool,
+    /// Show the text of AI replies, not only that they are finished.
+    pub replies: bool,
+    /// Keep the island out of screenshots and screen sharing.
+    pub private: bool,
+    /// The island takes its colours and backdrop from the cover of the song.
+    pub match_art: bool,
+    /// Look for newer versions of this app.
+    pub updates: bool,
+    /// Keep the first AI tool connected, or ask before connecting it.
+    pub hooked: bool,
+    /// Follow local logs even while waiting to connect the second tool.
+    pub logged: bool,
+    /// Keep the third AI tool connected, or ask before connecting it.
+    pub agent: bool,
+    /// Ask on the island before each command of that tool.
+    pub commands: bool,
+    /// AI usage in the bar at all.
+    pub usage: bool,
+    /// Open when the user signs in. The installer goes by this.
+    pub startup: bool,
+    /// AI usage in the bar as numbers instead of circles.
+    pub numbers: bool,
+    /// Show apps that are using the microphone.
+    pub calls: bool,
+    /// The first call already pointed out that the chat app can be connected.
+    pub offered: bool,
+    /// Lengths of the focus timer in minutes.
+    pub focus: u32,
+    pub rest: u32,
+    /// Pause music when a break starts and continue after it.
+    pub quiet_break: bool,
+    /// The focus timer's card is on the island.
+    pub focus_card: bool,
+    /// The to-do card is on the island.
+    pub todo_card: bool,
+    /// An emoji, or the path of a picture, shown on the bar. Empty for none.
+    pub bar_icon: String,
+    /// AI usage and work in progress on the closed island.
+    /// Look for new versions of plugins, and install them without a click.
+    pub plugin_news: bool,
+    pub plugin_auto: bool,
+    pub bar_ai: bool,
+    pub bar_date: bool,
+    pub bar_clock: bool,
+    pub bar_battery: bool,
+    /// Tasks left, while the to-do card is on.
+    pub bar_tasks: bool,
+    /// Keyboard shortcuts on or off, and what they are: open, next player,
+    /// play or pause.
+    pub shortcuts: bool,
+    pub keys: [String; 3],
+    /// Interface language: English until another is picked.
+    pub lang: Lang,
+    /// Installed font family to use instead of the bundled one.
+    pub font: Option<String>,
+    /// App id of the player that wins over others.
+    pub favourite: Option<String>,
+    /// Apps whose notifications may appear.
+    pub notify: Vec<String>,
+    /// How the user wants devices to look, by their names.
+    pub looks: Vec<(String, (Thing, Tone))>,
+    /// The ID of the user's own app at the voice chat service, or empty for
+    /// the one built in.
+    pub discord_app: String,
+}
+
+/// `text` as the ID of an app at the voice chat service, which is a long number.
+pub fn discord_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    ((17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.into())
+}
+
+/// Moves the settings over from when the app was called Dynamic Islet.
+pub fn adopt() {
+    let path = Config::path();
+    let new = path.parent().unwrap();
+    let _ = take_over(&new.with_file_name("Dynamic Islet"), new);
+}
+
+fn take_over(old: &Path, new: &Path) -> std::io::Result<()> {
+    if new.exists() || !old.is_dir() {

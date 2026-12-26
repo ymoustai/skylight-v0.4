@@ -1,0 +1,250 @@
+﻿            return Ok(());
+        }
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        view.ask(&self.ui, ask)?;
+        self.start(Timer::Asks, Duration::from_secs(1));
+        self.alert(Kind::Ai)
+    }
+
+    /// Follows questions that were answered here or elsewhere.
+    fn asked(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.ai else { return Ok(()) };
+        let changed = view.sort_asks(&self.ui)?;
+        if !view.has_asks() {
+            self.stop(Timer::Asks);
+            return self.end_alert();
+        }
+        if changed {
+            self.shown = None;
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, data: Option<sources::calls::Call>) -> Result<()> {
+        if let Some(old) = self.views.call.take() {
+            old.remove(&self.main, &self.bubble)?;
+        }
+        if self.views.voice.is_none() {
+            self.state.set_live(Kind::Call, false);
+        }
+        self.shown = None;
+        if let Some(data) = data.filter(|_| self.config.calls) {
+            let call = Call::new(&self.ui, &self.main, &self.bubble, data, self.stage())?;
+            let first = call.offers() && !self.config.offered;
+            self.views.call = Some(call);
+            self.state.set_live(Kind::Call, true);
+            self.start(Timer::Second, Duration::from_secs(1));
+            if first {
+                // Nobody would look for this, so the first call opens once.
+                self.config.offered = true;
+                self.save_config();
+                return self.alert(Kind::Call);
+            }
+        }
+        self.refresh()
+    }
+
+    /// The voice channel changed, or the user left it.
+    fn voice(&mut self, room: Option<sources::voice::Room>) -> Result<()> {
+        let room = room.filter(|_| self.config.calls);
+        match (room, &mut self.views.voice) {
+            (Some(room), Some(view)) => {
+                if view.update(&self.ui, room)? {
+                    self.shown = None;
+                    self.refresh()?;
+                }
+            }
+            (Some(room), None) => {
+                if let Some(call) = &mut self.views.call {
+                    call.arrange(&self.ui, Form::Hidden)?;
+                    call.bubble().show(&self.ui, false)?;
+                }
+                let remote = self.chat.clone();
+                self.views.voice = Some(Voice::new(&self.ui, &self.main, &self.bubble, room, remote)?);
+                self.state.set_live(Kind::Call, true);
+                self.start(Timer::Second, Duration::from_secs(1));
+                self.shown = None;
+                self.refresh()?;
+            }
+            (None, None) => return Ok(()),
+            (None, Some(view)) => {
+                view.remove(&self.main, &self.bubble)?;
+                self.views.voice = None;
+                self.state.set_live(Kind::Call, self.views.call.is_some());
+                self.shown = None;
+                self.refresh()?;
+            }
+        }
+        self.quieten()
+    }
+
+    /// Lets the faces of those who stopped talking go.
+    fn quieten(&mut self) -> Result<()> {
+        let Some(view) = &mut self.views.voice else { return Ok(()) };
+        let changed = view.settle(&self.ui)?;
+        if let Some(after) = view.next() {
+            self.start(Timer::Talk, after);
+        }
+        if changed { self.refresh() } else { Ok(()) }
+    }
+
+    fn run(&mut self, run: crate::sources::run::Run) -> Result<()> {
+        if self.views.runs.is_none() {
+            self.views.runs = Some(Runs::new(&self.ui, &self.main, &self.bubble)?);
+        }
+        let Some(view) = &mut self.views.runs else { return Ok(()) };
+        let now = Instant::now();
+        match run.code {
+            Some(code) => self.mind.built(code == 0, now),
+            None => self.mind.stir(now),
+        }
+        let news = view.apply(&self.ui, run)?;
+        self.state.set_live(Kind::Run, true);
+        self.start(Timer::Second, Duration::from_secs(1));
+        self.shown = None;
+        if news { self.alert(Kind::Run) } else { self.refresh() }
+    }
+
+    fn plugin(&mut self, news: plugins::News) -> Result<()> {
+        // Switched off while this was on its way.
+        if !plugins::fresh(&news) {
+            return Ok(());
+        }
+        store::due(self.config.plugin_news, self.config.plugin_auto);
+        let card = match news.what {
+            plugins::What::Card(card) => Some(Some(*card)),
+            plugins::What::Nothing => Some(None),
+            plugins::What::Failed => None,
+        };
+        if let Some(card) = card {
+            if self.views.plugins.is_none() && card.is_some() {
+                self.views.plugins = Some(Plugins::new(&self.ui, &self.main, &self.bubble)?);
+            }
+            if let Some(view) = &mut self.views.plugins {
+                if view.put(&self.ui, &news.id, card)? {
+                    self.plugins_changed()?;
+                }
+            }
+        }
+        // It says there what went wrong.
+        self.fill_settings(Some(Page::Plugins), None)
+    }
+
+    /// The list of plugins was read, or one was installed or could not be.
+    fn stored(&mut self) -> Result<()> {
+        self.sync_plugins()?;
+        self.fill_settings(Some(Page::Store), None)?;
+        self.fill_settings(Some(Page::Plugins), None)
+    }
+
+    /// Goes by which plugins are there and switched on now.
+    fn sync_plugins(&mut self) -> Result<()> {
+        plugins::sync();
+        let Some(view) = &mut self.views.plugins else { return Ok(()) };
+        if view.keep(&self.ui, plugins::runs)? { self.plugins_changed() } else { Ok(()) }
+    }
+
+    fn plugins_changed(&mut self) -> Result<()> {
+        let (any, live) = self.views.plugins.as_ref().map_or((false, false), Plugins::state);
+        self.state.set_ready(Kind::Plugin, any);
+        self.state.set_live(Kind::Plugin, live);
+        self.shown = None;
+        self.refresh()
+    }
+
+    /// Once a second while a build or the focus timer runs.
+    fn second(&mut self) -> Result<()> {
+        let mut busy = false;
+        if let Some(view) = &mut self.views.runs {
+            view.tick(&self.ui)?;
+            busy |= view.live();
+            self.state.set_live(Kind::Run, view.live());
+        }
+        let gone = match &mut self.views.call {
+            Some(view) => !view.tick(&self.ui)?,
+            None => false,
+        };
+        if gone {
+            self.call(None)?;
+        }
+        if let Some(view) = &mut self.views.voice {
+            view.tick(&self.ui)?;
+            busy = true;
+            // People talking keep putting off the usual clean-up.
+            if ai::now() % 5 == 0 {
+                self.ui.gpu.trim();
+            }
+        }
+        busy |= self.views.call.is_some();
+        let mut change = None;
+        if let Some(view) = &mut self.views.focus {
+            change = view.tick(&self.ui)?;
+            busy |= view.running();
+            self.state.set_live(Kind::Focus, view.live());
+        }
+        if !busy {
+            self.stop(Timer::Second);
+        }
+        if let Some(change) = change {
+            self.round(change);
+            return self.alert(Kind::Focus);
+        }
+        self.refresh()
+    }
+
+    /// Work or a break begins.
+    fn round(&mut self, change: Change) {
+        if change == Change::Work {
+            // Only what the timer paused itself, and only if still paused.
+            let still = |id: &String| {
+                self.views.music.as_ref().is_some_and(|m| m.track().app == *id && !m.track().playing)
+            };
+            if let Some(id) = self.hushed.take().filter(still) {
+                let _ = self.player.send(media::Command::ToggleIn(id));
+            }
+        } else if self.config.quiet_break {
+            let playing = self.views.music.as_ref().map(Music::track).filter(|t| t.playing);
+            if let Some(id) = playing.map(|t| t.app.clone()) {
+                let _ = self.player.send(media::Command::ToggleIn(id.clone()));
+                self.hushed = Some(id);
+            }
+        }
+    }
+
+    /// Follows the buttons of the focus timer.
+    fn focus_changed(&mut self) {
+        let Some(view) = &mut self.views.focus else { return };
+        let (live, running, change) = (view.live(), view.running(), view.take_change());
+        self.state.set_live(Kind::Focus, live);
+        if running {
+            self.start(Timer::Second, Duration::from_secs(1));
+        }
+        if let Some(change) = change {
+            self.round(change);
+        }
+    }
+
+    /// Shows a message about power or a device.
+    fn status(&mut self, status: Status) -> Result<()> {
+        let news = match &mut self.views.status {
+            Some(view) => view.replace(&self.ui, status)?,
+            None => {
+                self.views.status = Some(StatusView::new(&self.ui, &self.main, status)?);
+                true
+            }
+        };
+        if news { self.alert(Kind::Status) } else { Ok(()) }
+    }
+
+    /// The charger or the battery may have changed.
+    fn powered(&mut self) -> Result<()> {
+        let Some(now) = power::read() else { return Ok(()) };
+        if self.battery.replace(now.level()) != Some(now.level()) && self.config.bar_battery {
+            self.refresh()?;
+        }
+        match self.power.look(now, self.config.low, Instant::now()) {
+            Some(change) if self.config.power => self.status(Status::Power(change)),
+            _ => Ok(()),
+        }
+    }

@@ -1,0 +1,250 @@
+﻿            self.pet.map_or("no".into(), |p| p.name().to_lowercase()),
+            self.pet_names.iter().map(|(p, name)| format!("{}: {name}", p.name().to_lowercase())).collect::<Vec<_>>().join("; "),
+            yes(self.visits), self.visit_minutes, yes(self.visit_done), yes(self.visit_notice),
+        );
+        looks + &format!(
+            "\
+             hide_when_idle = {}\n\
+             # Wide bar with music and AI usage, or the small pill.\n\
+             wide = {}\n\
+             # Sends song title and artist to an online lyrics service.\n\
+             lyrics = {}\n\
+             # The full lyrics beside the player, or over it.\n\
+             lyrics_beside = {}\n\
+             # Show the text of AI replies. It is never saved.\n\
+             replies = {}\n\
+             # Leave the island out of screenshots and screen sharing.\n\
+             private = {}\n\
+             # Open the island when you sign in to Windows.\n\
+             start_with_windows = {}\n\
+             # Connect the other AI tool through its settings file (turn on in the settings window).\n\
+             connect_ai_tool = {}\n\
+             # Follow the AI tool that needs no connection.\n\
+             logged_ai_tool = {}\n\
+             # Show the third AI tool, and connect to it (turn on in the settings window).\n\
+             third_ai_tool = {}\n\
+             # Ask on the island before each of its commands (change in the settings window).\n\
+             third_ai_tool_commands = {}\n\
+             # Show AI usage in the bar. Finished work and requests still appear.\n\
+             usage = {}\n\
+             # AI usage in the bar as numbers instead of circles.\n\
+             usage_percent = {}\n\
+             # Show apps that are using the microphone, such as in a call.\n\
+             calls = {}\n\
+             # Already shown once that the voice chat app can be connected.\n\
+             voice_chat_offered = {}\n\
+             focus_minutes = {}\n\
+             break_minutes = {}\n\
+             pause_music_on_break = {}\n\
+             # The focus timer's card on the island, to start it from.\n\
+             focus_on_island = {}\n\
+             # The to-do card on the island. Its tasks are in todo.txt, beside this file.\n\
+             todo_on_island = {}\n\
+             # Once a day, look for new versions of plugins that were installed from the list.\n\
+             plugin_updates = {}\n\
+             plugins_update_themselves = {}\n\
+             # On the wide bar, left of the music. The icon is an emoji or the path of a picture.\n\
+             bar_icon = {}\n\
+             bar_ai = {}\n\
+             bar_date = {}\n\
+             bar_clock = {}\n\
+             bar_battery = {}\n\
+             bar_tasks = {}\n\
+             # Such as Ctrl+Alt+I or Win+Shift+F5. Leave empty for none.\n\
+             shortcuts = {}\n\
+             key_open = {}\n\
+             key_next_player = {}\n\
+             key_play = {}\n\
+             # Interface language: khmer, english, chinese or turkish. With system it follows the desktop, and is English if that is in none of them.\n\
+             language = {}\n\
+             # Name of an installed font, or empty for the built-in one.\n\
+             font = {}\n\
+             # App id of your favourite player. Set it with the star in the sound list.\n\
+             favourite = {}\n\
+             # App names whose notifications may appear, separated by commas.\n\
+             notify = {}\n\
+             device_looks = {}\n\
+             # ID of your own Discord app, or empty for the built-in one.\n\
+             discord_app = {}\n\
+             # Look for a newer version once a day. It is only installed after a click.\n\
+             look_for_updates = {}\n\
+             # ID of the active custom theme, or empty for a built-in one.\n\
+             custom_theme = {}\n",
+            yes(self.hide_when_idle),
+            yes(self.wide),
+            yes(self.lyrics),
+            yes(self.lyrics_beside),
+            yes(self.replies),
+            yes(self.private),
+            yes(self.startup),
+            yes(self.hooked),
+            yes(self.logged),
+            yes(self.agent),
+            yes(self.commands),
+            yes(self.usage),
+            yes(self.numbers), yes(self.calls), yes(self.offered), self.focus, self.rest, yes(self.quiet_break), yes(self.focus_card), yes(self.todo_card), yes(self.plugin_news), yes(self.plugin_auto), self.bar_icon, yes(self.bar_ai), yes(self.bar_date), yes(self.bar_clock), yes(self.bar_battery), yes(self.bar_tasks), yes(self.shortcuts),
+            self.keys[0], self.keys[1], self.keys[2],
+            self.lang.code(),
+            self.font.as_deref().unwrap_or(""),
+            self.favourite.as_deref().unwrap_or(""),
+            self.notify.join(", "),
+            self.looks.iter().map(look_text).collect::<Vec<_>>().join(" | "),
+            self.discord_app,
+            yes(self.updates),
+            self.active_custom.as_deref().unwrap_or(""),
+        )
+    }
+}
+
+fn strip_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
+/// The file that `path` leads to when it is a link, as in a folder of dotfiles.
+fn linked(path: &Path) -> Option<PathBuf> {
+    fs::read_link(path).ok()?;
+    fs::canonicalize(path).ok()
+}
+
+/// Watches the folder of the file behind a link too, as edits there do not show
+/// in the folder of the link.
+fn watch_linked(watcher: &impl DirWatch, target: &Path, real: &mut Option<PathBuf>, kept: &[&Path]) {
+    let now = linked(target);
+    if now == *real { return; }
+    let folder = |file: &Option<PathBuf>| {
+        file.as_deref().and_then(Path::parent).filter(|f| !kept.iter().any(|k| path_eq(k, f))).map(Path::to_path_buf)
+    };
+    let (old, new) = (folder(real), folder(&now));
+    if old != new {
+        if let Some(old) = old {
+            watcher.unwatch_dir(&old);
+        }
+        if let Some(Err(err)) = new.map(|new| watcher.watch_dir(&new)) {
+            eprintln!("skylight: could not watch the file behind settings.txt: {err}");
+        }
+    }
+    *real = now;
+}
+
+fn temp_path(path: &Path, seq: u64) -> PathBuf {
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("settings.txt");
+    path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
+}
+
+fn path_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn is_relevant_event(
+    event: &notify::Event, raw_parent: &Path, canon_parent: &Path, target_name: &OsStr,
+) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+    let matches_target = |p: &Path| {
+        let name_ok = p.file_name().is_some_and(|n| {
+            #[cfg(windows)]
+            {
+                n.to_string_lossy().eq_ignore_ascii_case(&target_name.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                n == target_name
+            }
+        });
+        let parent_ok = p.parent().is_some_and(|par| path_eq(par, raw_parent) || path_eq(par, canon_parent));
+        name_ok && parent_ok
+    };
+    match event.kind {
+        EventKind::Create(_) => event.paths.iter().any(|p| matches_target(p)),
+        // Ignore the old side of a rename away (e.g. rotating to a backup).
+        EventKind::Modify(ModifyKind::Name(RenameMode::From)) => false,
+        EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => {
+            event.paths.last().is_some_and(|p| matches_target(p))
+        }
+        EventKind::Modify(_) => event.paths.iter().any(|p| matches_target(p)),
+        EventKind::Any => event.paths.is_empty() || event.paths.iter().any(|p| matches_target(p)),
+        EventKind::Access(_) | EventKind::Remove(_) | EventKind::Other => false,
+    }
+}
+
+fn is_parent_event(
+    event: &notify::Event,
+    grandparent: &Path,
+    raw_parent: &Path,
+    canon_parent: &Path,
+    parent_name: &OsStr,
+) -> bool {
+    if event.need_rescan() {
+        return true;
+    }
+    if !matches!(
+        event.kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) | EventKind::Any
+    ) {
+        return false;
+    }
+    event.paths.iter().any(|p| {
+        if path_eq(p, raw_parent) || path_eq(p, canon_parent) {
+            return true;
+        }
+        let name_ok = p.file_name().is_some_and(|n| {
+            #[cfg(windows)]
+            {
+                n.to_string_lossy().eq_ignore_ascii_case(&parent_name.to_string_lossy())
+            }
+            #[cfg(not(windows))]
+            {
+                n == parent_name
+            }
+        });
+        let gp_ok = p.parent().is_some_and(|gp| path_eq(gp, grandparent));
+        name_ok && gp_ok
+    })
+}
+
+/// Owns the OS settings-file watcher and its worker thread. Dropping it stops
+/// the OS watch and joins the thread cleanly.
+pub struct ConfigWatch {
+    watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for ConfigWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Dropping the OS watcher closes its event sender, waking watch_loop
+        // promptly without polling.
+        self.watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn watch_at(
+    path: PathBuf,
+    tracker: Arc<SaveTracker>,
+    on_change: impl FnMut(String, u64) + Send + 'static,
+) -> Result<ConfigWatch, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "settings path has no parent directory".to_owned())?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("could not create settings directory: {e}"))?;
+    spawn_watcher(path, tracker, on_change)
+}
+
+/// Starts watching `path`'s parent directory on a dedicated thread and invokes
+/// `on_change(text, seen_gen)` after a settled external update. Also watches
+/// the grandparent directory non-recursively (best effort) so removing and
+/// recreating the parent directory re-attaches automatically without polling.

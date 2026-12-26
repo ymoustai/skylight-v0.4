@@ -1,0 +1,250 @@
+﻿fn spawn_watcher(
+    path: PathBuf,
+    tracker: Arc<SaveTracker>,
+    mut on_change: impl FnMut(String, u64) + Send + 'static,
+) -> Result<ConfigWatch, String> {
+    let raw_parent = path
+        .parent()
+        .ok_or_else(|| "settings path has no parent directory".to_owned())?
+        .to_path_buf();
+    let canon_parent = fs::canonicalize(&raw_parent).unwrap_or_else(|_| raw_parent.clone());
+    let target_name = path
+        .file_name()
+        .ok_or_else(|| "settings path has no file name".to_owned())?
+        .to_os_string();
+    let (send, receive) = mpsc::channel();
+    let mut watcher = notify::recommended_watcher(send)
+        .map_err(|e| format!("could not start filesystem watcher: {e}"))?;
+    watcher
+        .watch(&canon_parent, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("could not watch settings directory: {e}"))?;
+    // Best-effort watch on the grandparent directory so removing and recreating
+    // `Skylight/` is detected via OS notifications instead of polling.
+    let parent_watch = canon_parent.parent().and_then(|gp| {
+        let parent_name = canon_parent.file_name()?.to_os_string();
+        watcher.watch(gp, RecursiveMode::NonRecursive).ok()?;
+        Some((gp.to_path_buf(), parent_name))
+    });
+    let watcher = Arc::new(Mutex::new(Some(watcher)));
+    let thread_watcher = Arc::clone(&watcher);
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let thread = thread::Builder::new()
+        .name("skylight-config-watch".into())
+        .spawn(move || {
+            watch_loop(
+                receive,
+                &path,
+                &raw_parent,
+                canon_parent,
+                &target_name,
+                parent_watch.as_ref().map(|(gp, name)| (gp.as_path(), name.as_os_str())),
+                thread_watcher.as_ref(),
+                &tracker,
+                &thread_stop,
+                SETTLE,
+                MAX_SETTLE,
+                &mut on_change,
+            );
+        })
+        .map_err(|e| {
+            watcher.lock().unwrap_or_else(|e| e.into_inner()).take();
+            format!("could not spawn watcher thread: {e}")
+        })?;
+    Ok(ConfigWatch { watcher, stop, thread: Some(thread) })
+}
+
+trait DirWatch {
+    fn watch_dir(&self, path: &Path) -> notify::Result<()>;
+    fn unwatch_dir(&self, path: &Path);
+}
+
+impl DirWatch for Mutex<Option<notify::RecommendedWatcher>> {
+    fn watch_dir(&self, path: &Path) -> notify::Result<()> {
+        let mut guard = self.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = guard.as_mut() else {
+            return Err(notify::Error::generic("watcher stopped"));
+        };
+        w.watch(path, RecursiveMode::NonRecursive)
+    }
+
+    fn unwatch_dir(&self, path: &Path) {
+        if let Some(w) = self.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            let _ = w.unwatch(path);
+        }
+    }
+}
+
+fn try_reattach(
+    watcher: &impl DirWatch,
+    raw_parent: &Path,
+    attached_parent: &mut PathBuf,
+    parent_attached: &mut bool,
+    force: bool,
+) -> bool {
+    if !raw_parent.is_dir() || (*parent_attached && !force) {
+        return false;
+    }
+    let new_canon = fs::canonicalize(raw_parent).unwrap_or_else(|_| raw_parent.to_path_buf());
+    match watcher.watch_dir(&new_canon) {
+        Ok(()) => {
+            *attached_parent = new_canon;
+            *parent_attached = true;
+            true
+        }
+        Err(err) => {
+            *parent_attached = false;
+            eprintln!("skylight: could not re-watch settings directory: {err}");
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn watch_loop(
+    receive: mpsc::Receiver<notify::Result<notify::Event>>,
+    target: &Path,
+    raw_parent: &Path,
+    initial_canon_parent: PathBuf,
+    target_name: &OsStr,
+    parent_watch: Option<(&Path, &OsStr)>,
+    watcher: &impl DirWatch,
+    tracker: &SaveTracker,
+    stop: &AtomicBool,
+    settle: Duration,
+    max_settle: Duration,
+    on_change: &mut impl FnMut(String, u64),
+) {
+    let mut attached_parent = initial_canon_parent;
+    let mut parent_attached = true;
+    let mut real = None;
+    let grandparent = parent_watch.map_or(raw_parent, |(gp, _)| gp);
+    watch_linked(watcher, target, &mut real, &[&attached_parent, grandparent]);
+    let relevant = |event: &notify::Event, attached: &Path, real: &Option<PathBuf>| {
+        is_relevant_event(event, raw_parent, attached, target_name)
+            || real.as_deref().and_then(|r| Some((r.parent()?, r.file_name()?)))
+                .is_some_and(|(folder, name)| is_relevant_event(event, folder, folder, name))
+    };
+    while let Ok(result) = receive.recv() {
+        if stop.load(Ordering::Acquire) { return; }
+        let target_changed = match result {
+            Ok(event) => {
+                let parent_changed = parent_watch.is_some_and(|(gp, name)| {
+                    is_parent_event(&event, gp, raw_parent, &attached_parent, name)
+                });
+                let mut target_changed = relevant(&event, &attached_parent, &real);
+                if parent_changed {
+                    let needs_reattach = matches!(
+                        event.kind,
+                        EventKind::Remove(_)
+                            | EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Any
+                    );
+                    if needs_reattach || event.need_rescan() {
+                        watcher.unwatch_dir(&attached_parent);
+                        parent_attached = false;
+                    }
+                    if try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, event.need_rescan()) {
+                        target_changed = true;
+                    }
+                } else if !parent_attached
+                    && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                {
+                    target_changed = true;
+                }
+                target_changed
+            }
+            Err(_) => {
+                // Retry reattachment on watcher error events while detached,
+                // then fall through to the normal settle window before reading.
+                if !parent_attached
+                    && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                {
+                    true
+                } else {
+                    continue;
+                }
+            }
+        };
+        if !target_changed {
+            continue;
+        }
+        // Editors often write in several chunks. Wait for relevant events to
+        // settle, without letting unrelated directory noise break early or
+        // starve the reload, and without polling while idle.
+        let max_deadline = Instant::now() + max_settle;
+        let mut deadline = (Instant::now() + settle).min(max_deadline);
+        loop {
+            if stop.load(Ordering::Acquire) { return; }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() { break; }
+            match receive.recv_timeout(wait) {
+                Ok(Ok(next)) if relevant(&next, &attached_parent, &real) => {
+                    deadline = (Instant::now() + settle).min(max_deadline);
+                }
+                Ok(Ok(next))
+                    if parent_watch.is_some_and(|(gp, name)| {
+                        is_parent_event(&next, gp, raw_parent, &attached_parent, name)
+                    }) =>
+                {
+                    let needs_reattach = matches!(
+                        next.kind,
+                        EventKind::Remove(_)
+                            | EventKind::Create(_)
+                            | EventKind::Modify(ModifyKind::Name(_))
+                            | EventKind::Any
+                    );
+                    if needs_reattach || next.need_rescan() {
+                        watcher.unwatch_dir(&attached_parent);
+                        parent_attached = false;
+                    }
+                    if try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, next.need_rescan()) {
+                        deadline = (Instant::now() + settle).min(max_deadline);
+                    }
+                }
+                Ok(Ok(_)) | Ok(Err(_)) => {
+                    if !parent_attached
+                        && try_reattach(watcher, raw_parent, &mut attached_parent, &mut parent_attached, false)
+                    {
+                        deadline = (Instant::now() + settle).min(max_deadline);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+        if stop.load(Ordering::Acquire) { return; }
+        // It may be a link now, or lead somewhere else.
+        watch_linked(watcher, target, &mut real, &[&attached_parent, grandparent]);
+        let seen_gen = tracker.generation();
+        let Ok(text) = fs::read_to_string(target) else { continue };
+        if tracker.should_ignore(seen_gen, &text) { continue; }
+        if stop.load(Ordering::Acquire) { return; }
+        on_change(text, seen_gen);
+    }
+}
+
+fn values(text: &str) -> std::collections::HashMap<&str, &str> {
+    strip_bom(text).lines().filter_map(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') { return None; }
+        let (key, value) = line.split_once('=')?;
+        Some((key.trim(), value.trim()))
+    }).collect()
+}
+
+/// Shape, colour and name of a device, such as `stem white My earbuds`.
+fn look(text: &str) -> Option<(String, (Thing, Tone))> {
+    let mut words = text.trim().splitn(3, ' ');
+    let shape = words.next()?;
+    let thing = SHAPES.iter().find(|s| s.0 == shape)?.1;
+    let tone = words.next()?;
+    let tone = Tone::ALL.into_iter().find(|t| format!("{t:?}").eq_ignore_ascii_case(tone))?;
+    Some((words.next().filter(|n| !n.is_empty())?.into(), (thing, tone)))
+}
+
+const SHAPES: [(&str, Thing); 5] = [
+    ("stem", Thing::Buds(Buds::Stem)), ("round", Thing::Buds(Buds::Round)), ("sport", Thing::Buds(Buds::Hook)),
+    ("headphones", Thing::Headphones), ("headset", Thing::Headset),
+];

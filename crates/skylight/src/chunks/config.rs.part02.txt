@@ -1,0 +1,250 @@
+﻿        return Ok(());
+    }
+    fs::rename(old, new)?;
+    // The background picture is kept in the same folder.
+    let file = new.join("settings.txt");
+    let text = fs::read_to_string(&file)?;
+    fs::write(file, text.replace(&*old.to_string_lossy(), &new.to_string_lossy()))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { theme: Theme::default(), active_custom: None, notch: false, notch_split: false, split_long: false, settings_black: 100, fullscreen: false,
+            // A Mac keeps the island below the camera or the menu bar, where an
+            // app window is nearly always under it.
+            hide: if cfg!(target_os = "macos") { Hide::Off } else { Hide::Apps }, edge: true, alerts: true, motion: Motion::Windows, stretchy: true, single: true, power: true, devices: true, low: 20, memory: Memory::Open, pet: None, pet_names: vec![], visits: true, visit_minutes: 45, visit_done: false, visit_notice: false,
+            hide_when_idle: false, wide: true, lyrics: true, lyrics_beside: false, replies: true, private: false, match_art: false, updates: true, calls: true, numbers: true, offered: false, hooked: true, logged: true, agent: true, commands: false, usage: true, startup: true, focus: 25, rest: 5, quiet_break: false, focus_card: true, todo_card: false, plugin_news: true, plugin_auto: false, bar_icon: String::new(), bar_ai: true, bar_date: false, bar_clock: false, bar_battery: false, bar_tasks: false, shortcuts: true,
+            keys: ["Ctrl+Alt+I", "Ctrl+Alt+M", "Ctrl+Alt+P"].map(Into::into), lang: Lang::default(), font: None, favourite: None, notify: vec![], looks: vec![], discord_app: String::new() }
+    }
+}
+
+/// Names of the kits in the file, which also start the names of what belongs to
+/// them there.
+fn kit_name(kit: Kit) -> &'static str {
+    match kit {
+        Kit::Edgerunners => "edgerunners",
+        Kit::Spider => "spider",
+        Kit::Hunter => "hunter",
+    }
+}
+
+const CORNERS: [(&str, Corner); 7] = [
+    ("round", Corner::Round),
+    ("cut", Corner::Cut),
+    ("slash", Corner::Slash),
+    ("backslash", Corner::Backslash),
+    ("sharp", Corner::Sharp),
+    ("hex", Corner::Hex),
+    ("bracket", Corner::Bracket),
+];
+
+fn corner_name(corner: Corner) -> &'static str {
+    CORNERS.iter().find(|c| c.1 == corner).map_or("", |c| c.0)
+}
+
+fn corner(name: &str) -> Option<Corner> {
+    CORNERS.iter().find(|c| c.0 == name).map(|c| c.1)
+}
+
+/// The slot a line about a picture is for, and what else its name says.
+fn slot(key: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = key.strip_prefix("custom_picture") {
+        return Some((LENT, rest));
+    }
+    if let Some(rest) = key.strip_prefix("theme_picture") {
+        return Some((0, rest));
+    }
+    Kit::ALL.into_iter().enumerate().find_map(|(i, kit)| {
+        Some((i + 1, key.strip_prefix(kit_name(kit))?.strip_prefix("_picture")?))
+    })
+}
+
+impl Config {
+    /// How a device looks: as the user chose, or as its kind does.
+    pub fn look_of(&self, device: &Device) -> (Thing, Tone) {
+        self.looks.iter().find(|l| l.0 == device.name).map_or_else(|| device.look(), |l| l.1)
+    }
+
+    pub fn path() -> PathBuf {
+        #[cfg(windows)]
+        let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+        #[cfg(target_os = "macos")]
+        let base = crate::boot::folder();
+        #[cfg(target_os = "linux")]
+        let base = crate::boot::folder("XDG_CONFIG_HOME", ".config");
+        base.join("Skylight").join("settings.txt")
+    }
+
+    pub fn load() -> Self {
+        fs::read_to_string(Self::path()).map(|s| Self::parse(&s)).unwrap_or_default()
+    }
+
+    /// Watches the containing directory so atomic editor saves (rename over
+    /// the old file) are observed too. The returned [`ConfigWatch`] must be
+    /// kept alive for watching to continue; dropping it stops the OS watch and
+    /// joins the worker thread.
+    #[must_use = "dropping ConfigWatch immediately stops watching settings.txt"]
+    pub fn watch() -> Result<ConfigWatch, String> {
+        let tracker = Arc::clone(save_tracker());
+        watch_at(Self::path(), tracker, |text, seen_gen| {
+            crate::sources::post(crate::sources::Event::Config(text, seen_gen));
+        })
+    }
+
+    pub fn save_generation() -> u64 {
+        save_tracker().generation()
+    }
+
+    pub fn is_own_save(seen_gen: u64, text: &str) -> bool {
+        save_tracker().should_ignore(seen_gen, text)
+    }
+
+    /// Saves all settings changed since `saved` and advances `saved` only when
+    /// the write succeeds, so previously failed changes remain pending until
+    /// persisted.
+    pub fn save_pending(&self, saved: &mut Self) -> std::io::Result<Option<Self>> {
+        self.save_pending_at(saved, &Self::path(), save_tracker())
+    }
+
+    fn save_pending_at(
+        &self, saved: &mut Self, path: &Path, tracker: &SaveTracker,
+    ) -> std::io::Result<Option<Self>> {
+        let merged = self.save_changes_at(saved, path, tracker)?;
+        *saved = merged.clone().unwrap_or_else(|| self.clone());
+        Ok(merged)
+    }
+
+    fn save_changes_at(
+        &self, before: &Self, path: &Path, tracker: &SaveTracker,
+    ) -> std::io::Result<Option<Self>> {
+        self.save_changes_with_hook(before, path, tracker, || {})
+    }
+
+    /// Merges changes onto disk and re-checks the file before renaming so
+    /// concurrent external edits trigger a retry rather than being silently
+    /// overwritten. Because external editors do not share an advisory lock with
+    /// Skylight, a narrow check-to-rename race remains unavoidable.
+    fn save_changes_with_hook(
+        &self, before: &Self, path: &Path, tracker: &SaveTracker, mut before_commit: impl FnMut(),
+    ) -> std::io::Result<Option<Self>> {
+        const MAX_ATTEMPTS: usize = 3;
+        // A link stays a link, and the file it leads to gets the settings.
+        let real = linked(path);
+        let path = real.as_deref().unwrap_or(path);
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+        let _guard = tracker.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let before_text = before.text();
+        let own_text = self.text();
+        for _ in 0..MAX_ATTEMPTS {
+            let snapshot = match fs::read_to_string(path) {
+                Ok(latest) => Some(latest),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            let (text, merged_external) = match &snapshot {
+                Some(latest) => {
+                    let merged = merge_changes(&before_text, &own_text, latest);
+                    let had_external = Config::update(latest, before).is_some_and(|disk| disk != *before);
+                    (merged, had_external)
+                }
+                None => (own_text.clone(), false),
+            };
+            let seq = tracker.next_temp.fetch_add(1, Ordering::Relaxed);
+            let temporary = temp_path(path, seq);
+            let wrote = (|| -> std::io::Result<()> {
+                let mut file = fs::File::create(&temporary)?;
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })();
+            if let Err(error) = wrote {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+            before_commit();
+            let current = match fs::read_to_string(path) {
+                Ok(latest) => Some(latest),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error);
+                }
+            };
+            if current != snapshot {
+                let _ = fs::remove_file(&temporary);
+                continue;
+            }
+            let (commit_gen, previous) = tracker.begin_commit(&text);
+            if let Err(error) = fs::rename(&temporary, path) {
+                tracker.rollback(commit_gen, &text, previous);
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+            return Ok(if merged_external { Self::update(&text, self) } else { None });
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "settings.txt changed while saving",
+        ))
+    }
+
+    #[cfg(test)]
+    fn write_with_tracker(path: &Path, text: &str, tracker: &SaveTracker) -> std::io::Result<()> {
+        let seq = tracker.next_temp.fetch_add(1, Ordering::Relaxed);
+        let temporary = temp_path(path, seq);
+        let wrote = (|| -> std::io::Result<()> {
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })();
+        if let Err(error) = wrote {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        let (commit_gen, previous) = tracker.begin_commit(text);
+        if let Err(error) = fs::rename(&temporary, path) {
+            tracker.rollback(commit_gen, text, previous);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Parses a file as an update to the live settings. A line that is missing
+    /// keeps its current value, as the file may be half written, or from an
+    /// older version. A malformed line rejects the whole update instead of
+    /// applying a partial prefix.
+    pub fn update(text: &str, current: &Self) -> Option<Self> {
+        let text = strip_bom(text);
+        let mut has_setting = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+            let (key, value) = trimmed.split_once('=')?;
+            let key = key.trim();
+            if key.is_empty() || !valid_value(key, value.trim()) { return None; }
+            has_setting = true;
+        }
+        if !has_setting { return None; }
+        Some(Self::parse_over(text, current.clone()))
+    }
+
+    fn parse(text: &str) -> Self {
+        Self::parse_over(text, Self::default())
+    }
+
+    /// Leaves out lines that make no sense.
+    fn parse_over(text: &str, mut c: Self) -> Self {
+        for line in strip_bom(text).lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let value = value.trim();
+            if !valid_value(key.trim(), value) { continue; }
+            let on = matches!(value, "yes" | "true" | "on" | "1");
+            let number = |or: u32| value.parse().unwrap_or(or);
+            match key.trim() {
+                "theme" => {
+                    c.theme.back = match value {
+                        "glass" => Back::Glass,
+                        "picture" => Back::Picture,
+                        _ => Back::Solid,

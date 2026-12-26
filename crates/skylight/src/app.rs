@@ -1100,11 +1100,23 @@ impl App {
             _ => false,
         };
         self.perch = None;
-        if let Some(pet) = self.pet.as_mut().filter(|_| bar) {
-            let (x, own) = pet::perch((from, from + wide), den);
-            // Only an empty bar has room to walk.
-            pet.place(&self.ui, x, lift, if den > 0.0 { 0 } else { pet::reach(wide) })?;
-            self.perch = Some(own);
+        let expanded_music = view == View::Expanded(Kind::Music);
+        if let Some(pet) = self.pet.as_mut() {
+            if bar || expanded_music {
+                pet.foreground(&self.main, expanded_music)?;
+                if expanded_music {
+                    if let Some((x, y)) = self.views.music.as_ref().and_then(Music::pet_seek_position) {
+                        pet.place(&self.ui, x, y - PILL / 2.0, 0)?;
+                        self.perch = Some((x - pet::ROOM / 2.0, x + pet::ROOM / 2.0));
+                    }
+                } else {
+                    let (x, own) = pet::perch((from, from + wide), den);
+                    pet.place(&self.ui, x, lift, if den > 0.0 { 0 } else { pet::reach(wide) })?;
+                    self.perch = Some(own);
+                }
+            } else {
+                pet.foreground(&self.main, false)?;
+            }
         }
         let end = from + wide + if out { ears + GAP + long } else { 0.0 };
         self.drawn = (from, end, size.1);
@@ -1991,7 +2003,7 @@ impl App {
         match &mut self.views.music {
             Some(m) => m.update(&self.ui, track)?,
             None => {
-                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone())?;
+                let m = Music::new(&self.ui, &self.main, &self.bubble, track, self.player.clone(), self.config.music_art_blur)?;
                 self.views.music = Some(m);
                 self.shown = None;
             }

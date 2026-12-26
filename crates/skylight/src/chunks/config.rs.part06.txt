@@ -1,0 +1,250 @@
+﻿
+fn look_text((name, (thing, tone)): &(String, (Thing, Tone))) -> String {
+    let shape = SHAPES.iter().find(|s| s.1 == *thing).map_or("round", |s| s.0);
+    format!("{shape} {} {}", format!("{tone:?}").to_lowercase(), name.replace(['|', '\n', '\r'], " ").trim())
+}
+
+fn valid_value(key: &str, value: &str) -> bool {
+    const BOOLS: &[&str] = &[
+        "theme_snow", "theme_tree", "notch", "notch_split", "split_long", "show_in_fullscreen", "stretchy", "swipe_moves_one",
+        "top_edge", "alerts_while_hidden", "power_alerts", "bluetooth_alerts", "hide_when_idle", "wide", "lyrics", "lyrics_beside",
+        "replies", "private", "connect_ai_tool", "logged_ai_tool", "third_ai_tool", "third_ai_tool_commands", "usage",
+        "start_with_windows", "usage_percent", "calls", "voice_chat_offered", "pause_music_on_break", "focus_on_island",
+        "todo_on_island", "plugin_updates", "plugins_update_themselves", "bar_ai", "bar_date", "bar_clock", "bar_battery", "bar_tasks", "shortcuts", "look_for_updates", "pet_visits", "pet_after_ai", "pet_after_notifications",
+    ];
+    if BOOLS.contains(&key) { return matches!(value, "yes" | "true" | "on" | "1" | "no" | "false" | "off" | "0"); }
+    match key {
+        "theme" => matches!(value, "solid" | "glass" | "picture"),
+        "theme_colour" | "theme_line_colour" => unhex(value).is_some(),
+        "theme_cover" | "theme_blur" | "theme_vivid" | "theme_edge" | "theme_shine" | "theme_corners" | "theme_line_width" => value.parse::<u32>().is_ok(),
+        "theme_corner_style" => corner(value).is_some(),
+        "theme_corners_before" => value.is_empty() || value.split_once(' ').is_some_and(|(style, size)| corner(style).is_some() && size.parse::<u32>().is_ok()),
+        "theme_kit" => value.is_empty() || Kit::ALL.into_iter().any(|kit| kit_name(kit) == value),
+        "auto_hide" => matches!(value, "off" | "apps" | "always"),
+        "animations" => matches!(value, "windows" | "on" | "off"),
+        "low_battery" | "settings_black" | "pet_minutes" | "focus_minutes" | "break_minutes" => value.parse::<u32>().is_ok(),
+        "memory" => matches!(value, "off" | "open" | "bar"),
+        "pet" => matches!(value, "no" | "off") || Animal::named(value).is_some(),
+        "language" => matches!(value, "system" | "khmer" | "english" | "chinese" | "turkish"),
+        "discord_app" => value.is_empty() || discord_id(value).is_some(),
+        _ => match slot(key) {
+            Some((_, "_place")) => value.split_whitespace().count() == 3 && value.split_whitespace().all(|v| v.parse::<u32>().is_ok()),
+            Some((_, "")) => true,
+            _ => true,
+        },
+    }
+}
+
+/// `latest` with what changed from `before` to `own`. Everything else in it
+/// stays, also lines that make no sense.
+fn merge_changes(before: &str, own: &str, latest: &str) -> String {
+    if strip_bom(latest).trim().is_empty() {
+        return own.to_owned();
+    }
+    let mut lines = strip_bom(latest).lines().map(str::to_owned).collect::<Vec<_>>();
+    let old = values(before);
+    for line in strip_bom(own).lines().filter(|line| {
+        let trimmed = line.trim_start();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    }) {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim();
+        if old.get(key).is_some_and(|old| *old == value.trim()) { continue; }
+        let matches: Vec<usize> = lines.iter().enumerate().filter_map(|(i, candidate)| {
+            let trimmed = candidate.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') { return None; }
+            candidate.split_once('=').is_some_and(|(k, _)| k.trim() == key).then_some(i)
+        }).collect();
+        if let Some(&last) = matches.last() {
+            lines[last] = line.to_owned();
+            // Remove earlier duplicates for this changed key so parse_over's
+            // last-wins rule always reflects the new value cleanly.
+            for &earlier in matches[..matches.len() - 1].iter().rev() {
+                lines.remove(earlier);
+            }
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survives_a_round_trip() {
+        let c = Config {
+            theme: Theme {
+                back: Back::Picture, tint: [1, 2, 3], blur: 9, line: [250, 9, 7], pen: 3, snow: true, tree: true, ribbon: true, angel: true, corner: Corner::Backslash, round: 8,
+                kept: Some((Corner::Cut, 31)), kit: Some(Kit::Spider),
+                pictures: [Some("C:\\a b\\c.png".into()), None, Some("C:\\d = e.png".into()), Some("/f.png".into()), Some("/g.png".into())],
+                spots: [Spot { zoom: 120, across: 1, down: 2 }, Spot { zoom: 300, across: 100, down: 0 }, Spot::default(), Spot { zoom: 101, across: 3, down: 4 }, Spot { zoom: 140, across: 5, down: 6 }],
+                ..Default::default()
+            },
+            active_custom: Some("ct-42".into()),
+            notch: true,
+            notch_split: true,
+            split_long: true,
+            settings_black: 80,
+            fullscreen: true,
+            stretchy: false,
+            single: false,
+            hide: Hide::Always,
+            edge: false,
+            alerts: false,
+            motion: Motion::On,
+            power: false,
+            devices: false,
+            low: 15,
+            memory: Memory::Bar,
+            pet: Some(Animal::RedPanda),
+            pet_names: vec![(Animal::Owl, "Mr. Hoot: the = 2nd".into()), (Animal::RedPanda, "\u{5c0f}\u{7ea2}".into())],
+            visits: false,
+            visit_minutes: 90,
+            visit_done: true,
+            visit_notice: true,
+            hide_when_idle: true,
+            wide: false,
+            lyrics: false,
+            lyrics_beside: true,
+            replies: false,
+            private: true,
+            match_art: true,
+            updates: false,
+            calls: false,
+            numbers: false,
+            hooked: false,
+            logged: false,
+            agent: false,
+            commands: true,
+            usage: false,
+            startup: false,
+            offered: true,
+            focus: 50,
+            rest: 10,
+            quiet_break: true,
+            focus_card: false,
+            todo_card: true,
+            plugin_news: false,
+            plugin_auto: true,
+            bar_icon: "\u{1f338}".into(),
+            bar_ai: false,
+            bar_date: true,
+            bar_clock: true,
+            bar_battery: true,
+            bar_tasks: true,
+            shortcuts: false,
+            keys: ["Win+F5".into(), String::new(), "Ctrl+Alt+P".into()],
+            lang: Lang::Chinese,
+            font: Some("Some Font".into()),
+            favourite: Some("Player.exe".into()),
+            notify: vec!["Mail".into(), "Team Chat".into()],
+            looks: vec![("My buds, left = right".into(), (Thing::Buds(Buds::Hook), Tone::Pink)), ("è€³æœº Q45".into(), (Thing::Headphones, Tone::Silver))],
+            discord_app: "123456789012345678".into(),
+        };
+        assert_eq!(Config::parse(&c.text()), c);
+        assert_eq!(Config::parse(&Config::default().text()), Config::default());
+    }
+
+    #[test]
+    fn a_custom_themes_picture_is_kept_beside_the_users_own() {
+        let mut c = Config::default();
+        c.theme.back = Back::Picture;
+        c.theme.lent = true;
+        c.theme.pictures[0] = Some("/mine.png".into());
+        c.theme.pictures[LENT] = Some("/theirs.png".into());
+        let read = Config::parse(&c.text());
+        assert_eq!(read, c);
+        assert_eq!(read.theme.art(), Some(crate::theme::Art::File("/theirs.png".into())));
+    }
+
+    #[test]
+    fn a_file_from_an_older_version_keeps_the_old_look() {
+        let c = Config::parse("wide = no\nlyrics = no");
+        assert_eq!((c.theme, c.notch, c.wide), (Theme::default(), false, false));
+        // One that has a picture still shows it, in the middle.
+        let c = Config::parse("theme = picture\ntheme_corners = 20\ntheme_picture = /a/b.png");
+        assert_eq!((c.theme.art(), c.theme.spot()), (Some(crate::theme::Art::File("/a/b.png".into())), Spot::default()));
+        assert_eq!((c.theme.corner, c.theme.round, c.theme.line), (Corner::Round, 20, [255; 3]));
+    }
+
+    #[test]
+    fn settings_move_over_from_the_old_name_once() {
+        let base = std::env::temp_dir().join(format!("skylight-test-move-{}", std::process::id()));
+        let (old, new) = (base.join("Dynamic Islet"), base.join("Skylight"));
+        let settings = |at: &Path| format!("notch = yes\ntheme_picture = {}\n", at.join("backgrounds").join("a.png").display());
+        fs::create_dir_all(old.join("backgrounds")).unwrap();
+        fs::write(old.join("backgrounds").join("a.png"), "picture").unwrap();
+        fs::write(old.join("settings.txt"), settings(&old)).unwrap();
+        take_over(&old, &new).unwrap();
+        assert!(!old.exists() && new.join("backgrounds").join("a.png").exists());
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        // Never over settings that are already there.
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("settings.txt"), "notch = no").unwrap();
+        take_over(&old, &new).unwrap();
+        assert_eq!(fs::read_to_string(new.join("settings.txt")).unwrap(), settings(&new));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn only_a_long_number_is_an_app_id() {
+        assert_eq!(discord_id(" 1584995111119355997\n"), Some("1584995111119355997".into()));
+        for junk in ["", "1234", "123456789012345678901", "15849951111193559a7", "https://discord.com/1584995111119355997"] {
+            assert_eq!(discord_id(junk), None, "{junk}");
+        }
+        assert_eq!(Config::parse("discord_app = hello").discord_app, "");
+    }
+
+    #[test]
+    fn there_is_no_pet_until_someone_wants_one() {
+        for none in ["wide = yes", "pet = no", "pet = dragon"] {
+            assert_eq!(Config::parse(none), Config { pet: None, ..Config::parse(none) }, "{none}");
+        }
+        for pet in Animal::ALL {
+            let text = format!("pet = {}", pet.name().to_lowercase());
+            assert_eq!(Config::parse(&text).pet, Some(pet));
+            assert!(valid_value("pet", pet.name()));
+        }
+        assert!(valid_value("pet", "no") && !valid_value("pet", "dragon"));
+        // It comes by unless told not to.
+        assert!(Config::parse("pet = fox").visits && !Config::parse("pet_visits = no").visits);
+        // How often is up to the user, within reason, and the rest is off at first.
+        let every = |text: &str| Config::parse(text).visit_minutes;
+        assert_eq!((every("pet = fox"), every("pet_minutes = 20"), every("pet_minutes = 0"), every("pet_minutes = x")), (45, 20, 5, 45));
+        assert!(!Config::default().visit_done && !Config::default().visit_notice);
+        assert!(valid_value("pet_minutes", "20") && !valid_value("pet_minutes", "often"));
+        assert!(valid_value("pet_visits", "no") && !valid_value("pet_visits", "often"));
+    }
+
+    #[test]
+    fn each_pet_keeps_its_own_nickname() {
+        let mut c = Config::default();
+        c.name_pet(Animal::Otter, "  Pebble ");
+        c.name_pet(Animal::Fox, "Ru;by\n");
+        c.name_pet(Animal::Owl, " ; ");
+        assert_eq!((c.nickname(Animal::Otter), c.nickname(Animal::Fox), c.nickname(Animal::Owl)), (Some("Pebble"), Some("Ruby"), None));
+        assert!(c.text().contains("pet_names = fox: Ruby; otter: Pebble\n"));
+        assert_eq!(Config::parse(&c.text()), c);
+        // One with an empty name is just an otter again, also in the file.
+        let before = c.text();
+        c.name_pet(Animal::Otter, "");
+        c.name_pet(Animal::Fox, "");
+        assert!(merge_changes(&before, &c.text(), &before).contains("pet_names = \n"));
+        c.name_pet(Animal::Cat, &"\u{732b}".repeat(50));
+        assert_eq!(c.nickname(Animal::Cat).map(|n| n.chars().count()), Some(NICKNAME));
+        assert_eq!(Config::parse("pet_names = dragon: Smaug; fox; bear: ; pig: Truffle").pet_names, [(Animal::Pig, "Truffle".into())]);
+    }
+
+    #[test]
+    fn ignores_junk() {
+        assert_eq!(Config::parse("hello\n=\nunknown = 1\n# lyrics = no"), Config::default());
+    }
+
+    #[test]
+    fn a_file_cut_off_after_any_line_resets_nothing() {
+        let current = Config {
+            wide: false, notch: true, focus: 40, discord_app: "123456789012345678".into(), ..Config::default()
+        };

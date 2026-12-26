@@ -321,7 +321,7 @@ fn notify(c: &Canvas) -> Result<()> {
 }
 
 fn alerts(c: &Canvas, on: bool) -> Result<()> {
-    window(c, tr("Skylight settings"))?;
+    window(c, tr("Windows Island settings"))?;
     side(c, tr("Alerts"), 2)?;
     word(c, tr("Notifications"), 16.0, 680.0, Align::Left, (150.0, 44.0, 260.0, 26.0), 0.95)?;
     c.card((150.0, 82.0, 392.0, 52.0), 9.0, &c.color(PANEL, 1.0)?);

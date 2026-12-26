@@ -97,6 +97,14 @@ pub fn now() -> Option<Now> {
     NOW.lock().unwrap().clone()
 }
 
+/// Higher resolution album artwork for the local Spotify media session.
+pub fn art_for(title: &str, app: &str) -> Option<Arc<Art>> {
+    if !app.to_lowercase().contains("spotify") {
+        return None;
+    }
+    now().filter(|n| same(&n.title, title)).and_then(|n| n.art)
+}
+
 static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
 /// The last title that did not match, so it is only asked about once.
 static ASKED: Mutex<String> = Mutex::new(String::new());
@@ -414,13 +422,16 @@ impl Account {
                 liked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v[0].as_bool());
             }
         }
-        // The second size is 300 pixels, plenty for the card.
+        // Use Spotify's largest cover and enough pixels for the expanded player.
         let art = before.and_then(|n| n.art).or_else(|| {
             let images = &item["album"]["images"];
-            let url = images[1]["url"].as_str().or_else(|| images[0]["url"].as_str())?;
+            let image = images.as_array()?.iter()
+                .filter(|image| image["url"].as_str().is_some())
+                .max_by_key(|image| image["width"].as_u64().unwrap_or(0))?;
+            let url = image["url"].as_str()?;
             let from = Uri::CreateUri(&HSTRING::from(url)).ok()?;
             let from = RandomAccessStreamReference::CreateFromUri(&from).ok()?;
-            super::media::decode(&from.into(), side).ok().map(Arc::new)
+            super::media::decode(&from.into(), side.max(1024)).ok().map(Arc::new)
         });
         let artists = item["artists"].as_array().map(|a| {
             a.iter().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>().join(", ")
