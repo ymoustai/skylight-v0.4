@@ -40,7 +40,6 @@ const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
 const LANGS: [Lang; 4] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish];
-const SPONSOR: &str = "https://github.com/sponsors/COPPSARY";
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
@@ -138,7 +137,7 @@ fn talk_items(
     ];
     if own {
         let remove = Row::new(&fill(tr("Your own {chat} app"), &[("chat", &chat)]), End::Word(tr("Remove")), Pick::RemoveApp);
-        items.push(Item::Row(remove.note(tr("Goes back to the one that comes with Skylight").into())));
+        items.push(Item::Row(remove.note(tr("Goes back to the one that comes with Windows Island").into())));
     }
     if *stage != Stage::On {
         let how = Row::new(&fill(tr("{chat} does not let you in?"), &[("chat", &chat)]), End::More, Pick::Guide(Step::Make));
@@ -209,7 +208,7 @@ impl App {
                         // Switched on in the file, which never adds a hook.
                         (_, true, _) if i == 1 && !connect::connected(1) => tr("On. To answer it here, turn it off and on again"),
                         // It runs nothing of others until the user agrees.
-                        (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Skylight"),
+                        (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Windows Island"),
                         (_, true, false) if i == 2 => tr("On. Appears after your next message"),
                         (_, true, false) => tr("On. Appears after your next message in a terminal"),
                         (_, true, true) => tr_ctx("On", "ai"),
@@ -480,7 +479,7 @@ impl App {
                     items.push(back_row(tr("Glass blur"), Back::Glass));
                     items.push(back_row(tr("Background image"), Back::Picture));
                     let image_note = draft.image.clone().unwrap_or_else(|| {
-                        tr("PNG, JPG, WebP, or GIF. Copied into Skylight custom-themes storage").into()
+                        tr("PNG, JPG, WebP, or GIF. Copied into Windows Island custom-themes storage").into()
                     });
                     items.push(Item::Row(Row::new(
                         if draft.image.is_some() { tr("Change image") } else { tr("Import image") },
@@ -682,7 +681,7 @@ impl App {
                 }
                 items.push(Item::Head(""));
                 items.push(Item::Row(Row::new(tr("Add your own to this list"), End::More, Pick::PluginSite(store::HOME.into()))));
-                items.push(Item::Hint(tr("Someone from Skylight looked at each version here, but can miss things. Only install those you trust").into()));
+                items.push(Item::Hint(tr("Someone from Windows Island looked at each version here, but can miss things. Only install those you trust").into()));
             }
             Page::Bar => {
                 // Split round a camera, it is always the wide bar.
@@ -749,9 +748,8 @@ impl App {
                 }
                 items.push(Item::Head(""));
                 items.push(Item::Row(self.version_row()));
-                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Asks GitHub once a day. Installs nothing without your click")));
-                items.push(Item::Row(Row::new(tr("Support Skylight"), End::More, Pick::Sponsor)));
-                items.push(Item::Row(Row::new(tr("Quit Skylight"), End::Nothing, Pick::Quit)));
+                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Checks GitHub daily. Downloads the verified installer only after you click Update")));
+                items.push(Item::Row(Row::new(tr("Quit Windows Island"), End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
                 let mut talk = talk_items(c.calls, !c.discord_app.is_empty(), &self.stage(), self.step, self.gone, trouble, self.messages());
@@ -1508,7 +1506,6 @@ impl App {
             Pick::Search => page = self.settings.as_ref().map_or(page, |s| s.sought().map_or_else(|before| before, |_| Page::Search)),
             Pick::Later => self.leave_update()?,
             Pick::Updates => c.updates ^= true,
-            Pick::Sponsor => launch::web(SPONSOR),
             Pick::Quit => os::quit(),
         }
         // A change on top of a custom theme makes it no longer that theme.

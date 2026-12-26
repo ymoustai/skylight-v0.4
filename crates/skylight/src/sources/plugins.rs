@@ -726,7 +726,7 @@ mod tests {
 
     /// One that waits half a minute, in a program started by its program.
     fn hangs(folder: &Path, id: &str) -> Plugin {
-        let command = command(&["cmd", "/C", "ping -n 30 127.0.0.1"], &["sh", "-c", "sleep 30; true"]);
+        let command = command(&["powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 30"], &["sh", "-c", "sleep 30; true"]);
         Plugin { command, ..prints(folder, id) }
     }
 

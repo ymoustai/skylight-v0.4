@@ -113,6 +113,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd files
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Skylight ${GITHUB_REF_NAME#v}" \
-            --notes "Write what is new, try the files, then publish." \
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Windows Island ${GITHUB_REF_NAME#v}" \
+            --notes "Settings now explains that updates download a verified installer after you click Update." \
             SkylightSetup.exe skylight.zip skylight-linux-x86_64.tar.gz skylight-macos.dmg SHA256SUMS.txt

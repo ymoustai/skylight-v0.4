@@ -241,8 +241,6 @@ pub enum Pick {
     Later,
     /// Look for newer versions at all.
     Updates,
-    /// Opens the page where people can sponsor the project.
-    Sponsor,
     Quit,
     /// Where the system lets an app notify without a pop-up.
     #[cfg_attr(not(windows), allow(dead_code))]

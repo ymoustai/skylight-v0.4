@@ -120,7 +120,7 @@ fn talk_items(
     ];
     if own {
         let remove = Row::new(&fill(tr("Your own {chat} app"), &[("chat", &chat)]), End::Word(tr("Remove")), Pick::RemoveApp);
-        items.push(Item::Row(remove.note(tr("Goes back to the one that comes with Skylight").into())));
+        items.push(Item::Row(remove.note(tr("Goes back to the one that comes with Windows Island").into())));
     }
     if *stage != Stage::On {
         let how = Row::new(&fill(tr("{chat} does not let you in?"), &[("chat", &chat)]), End::More, Pick::Guide(Step::Make));
@@ -191,7 +191,7 @@ impl App {
                         // Switched on in the file, which never adds a hook.
                         (_, true, _) if i == 1 && !connect::connected(1) => tr("On. To answer it here, turn it off and on again"),
                         // It runs nothing of others until the user agrees.
-                        (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Skylight"),
+                        (_, true, _) if i == 1 => tr("On. To answer it here, type /hooks in it and trust Windows Island"),
                         (_, true, false) if i == 2 => tr("On. Appears after your next message"),
                         (_, true, false) => tr("On. Appears after your next message in a terminal"),
                         (_, true, true) => tr_ctx("On", "ai"),

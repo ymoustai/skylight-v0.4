@@ -36,7 +36,7 @@ impl Frame {
         let at = ((sw - w) / 2.0, ((sh - h) * 2.0 / 3.0).max(0.0));
         let events = EventMask::EXPOSURE | EventMask::POINTER_MOTION | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE
             | EventMask::LEAVE_WINDOW | EventMask::KEY_PRESS | EventMask::FOCUS_CHANGE | EventMask::STRUCTURE_NOTIFY;
-        let window = x.managed(tr("Skylight settings"), (at.0 as i32, at.1 as i32, w as u16, h as u16), false, events)?;
+        let window = x.managed(tr("Windows Island settings"), (at.0 as i32, at.1 as i32, w as u16, h as u16), false, events)?;
         let gc = x.conn.generate_id().map_err(failed)?;
         x.conn.create_gc(gc, window, &CreateGCAux::new()).map_err(failed)?;
         let root = ui.c.CreateContainerVisual()?;

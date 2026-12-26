@@ -49,6 +49,8 @@ pub struct Shape {
     frame: ContainerVisual,
     /// Theme decorations above the views, still clipped to the island shape.
     front: ContainerVisual,
+    /// Decorations that intentionally extend beyond the island outline.
+    outside: ContainerVisual,
     /// Interactive music controls and lyrics above theme decorations.
     pub overlay: ContainerVisual,
     hold: ContainerVisual,
@@ -191,15 +193,18 @@ impl Shape {
         let front = c.CreateContainerVisual()?;
         front.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         frame.Children()?.InsertAtTop(&front)?;
+        let outside = c.CreateContainerVisual()?;
+        outside.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
+        hold.Children()?.InsertAtTop(&outside)?;
         let overlay = c.CreateContainerVisual()?;
         overlay.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
-        frame.Children()?.InsertAtTop(&overlay)?;
+        hold.Children()?.InsertAtTop(&overlay)?;
         frame.SetClip(&c.CreateGeometricClipWithGeometry(&body)?)?;
         let pinned = c.CreateContainerVisual()?;
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let me = Self {
-            size: to, place, body, root, skin, frame, front, overlay, hold, corner: Corner::Round, paint: None, content, lodge, pinned,
+            size: to, place, body, root, skin, frame, front, outside, overlay, hold, corner: Corner::Round, paint: None, content, lodge, pinned,
             low: 0.0, aside: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size, center,
             #[cfg(windows)]
             polished: None,
@@ -211,6 +216,7 @@ impl Shape {
         me.follow(ui, &me.body, "Offset", "Vector2(p.x - b.Size.X / 2, -p.up)")?;
         me.follow(ui, &me.body, "CornerRadius", &format!("Vector2({ROUND} * p.soft, {ROUND} * p.soft)"))?;
         me.follow(ui, &me.skin, "Opacity", "Clamp((b.Size.Y - p.up) / 8, 0, 1)")?;
+        me.follow(ui, &me.outside, "Opacity", "Clamp((b.Size.Y - p.up) / 8, 0, 1)")?;
         let half = PILL / 2.0 * ui.scale;
         me.follow(ui, &me.pinned, "Offset", &format!("Vector3(p.x - {half}, 0, 0)"))?;
         Ok(me)
@@ -360,6 +366,7 @@ impl Shape {
         if !same {
             self.skin.Children()?.RemoveAll()?;
             self.front.Children()?.RemoveAll()?;
+            self.outside.Children()?.RemoveAll()?;
             let paint = self.build(ui, back, notch, theme, under)?;
             paint.seal(ui, self.sealed, None)?;
             self.paint = Some(paint);
@@ -402,8 +409,12 @@ impl Shape {
         hold.SetRelativeSizeAdjustment(Vector2 { x: 1.0, y: 1.0 })?;
         self.trim(ui, &hold)?;
         self.hold.Children()?.Remove(&self.frame)?;
+        self.hold.Children()?.Remove(&self.outside)?;
+        self.hold.Children()?.Remove(&self.overlay)?;
         self.root.Children()?.Remove(&self.hold)?;
         hold.Children()?.InsertAtTop(&self.frame)?;
+        hold.Children()?.InsertAtTop(&self.outside)?;
+        hold.Children()?.InsertAtTop(&self.overlay)?;
         self.root.Children()?.InsertAtTop(&hold)?;
         self.hold = hold;
         Ok(())
@@ -602,12 +613,12 @@ impl Shape {
         paint.lines.push(outline.clone());
         if let Some(ribbon) = &paint.ribbon {
             self.follow(ui, &ribbon.bow, "Offset", "Vector3(p.x - b.Size.X / 2, 0, 0)")?;
-            self.front.Children()?.InsertAtTop(&ribbon.bow)?;
+            self.outside.Children()?.InsertAtTop(&ribbon.bow)?;
         }
         if let Some(angel) = &paint.angel {
             for (corner, way) in angel.corners.iter().zip(["-", "+"]) {
                 self.follow(ui, corner, "Offset", &format!("Vector3(p.x {way} b.Size.X / 2, 0, 0)"))?;
-                self.front.Children()?.InsertAtTop(corner)?;
+                self.outside.Children()?.InsertAtTop(corner)?;
             }
         }
         if !notch {

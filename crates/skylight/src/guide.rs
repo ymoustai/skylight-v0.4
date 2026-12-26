@@ -187,8 +187,8 @@ pub fn shown(step: Step, gone: bool, stage: &Stage, warn: Option<String>) -> Sho
             Some(if gone { button(tr("Open the settings again"), false, Pick::ChatSettings) } else { button(tr("Both are on already"), false, Pick::Guide(Step::Turn)) }),
         ),
         Step::Turn => (
-            fill(tr("Turn {CHAT} on in Skylight"), &[("CHAT", &CHAT)]),
-            tr("Skylight shows who wrote, never what they wrote. The switch is also under Alerts.").into(),
+            fill(tr("Turn {CHAT} on in Windows Island"), &[("CHAT", &CHAT)]),
+            tr("Windows Island shows who wrote, never what they wrote. The switch is also under Alerts.").into(),
             button(fill(tr("Turn on {CHAT}"), &[("CHAT", &CHAT)]), true, Pick::Messages),
             None,
         ),

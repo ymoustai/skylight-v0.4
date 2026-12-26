@@ -551,7 +551,7 @@ fn fits(e: &Entry) -> Result<(), String> {
     if e.command.is_none() {
         Err(tr("Not made for this system").into())
     } else if numbers(env!("CARGO_PKG_VERSION")).is_none_or(|here| here < e.since) {
-        Err(tr("Needs a newer Skylight").into())
+        Err(tr("Needs a newer Windows Island").into())
     } else {
         Ok(())
     }
