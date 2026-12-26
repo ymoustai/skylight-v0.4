@@ -1,0 +1,121 @@
+[package]
+name = "skylight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A lightweight, native island for the top of the desktop."
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+notify = "8"
+skylight-model = { path = "../skylight-model" }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "ApplicationModel",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Enumeration",
+    "Foundation",
+    "Foundation_Numerics",
+    "Foundation_Collections",
+    "Foundation_Metadata",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Effects",
+    "Media_Control",
+    "Storage_Streams",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_Bluetooth",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.101"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Stands in for `windows` on a Mac.
+skylight-mac = { path = "../skylight-mac" }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The part of the Windows drawing API the views use, done in software.
+skylight-compose = { path = "../skylight-compose" }
+skylight-hook = { path = "../skylight-hook" }
+tiny-skia = "0.11"
+rustybuzz = "0.20"
+ttf-parser = "0.25"
+fontdb = "0.23"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
+x11rb = { version = "0.13", features = ["xinput", "shape", "randr"] }
+zbus = "5"
+libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+resvg = { version = "0.45", default-features = false }
+ureq = "3"
+sha2 = "0.10"
+xkeysym = "0.2"
+
+[build-dependencies]
+embed-resource = "3"

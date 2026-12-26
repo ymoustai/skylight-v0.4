@@ -1,0 +1,376 @@
+//! Spotify's Web API: what plays on any of the account's devices, and Liked Songs.
+//! Off until a Client ID is in %APPDATA%\Skylight\spotify-id.txt.
+
+use super::media::{Art, Command};
+use super::voice::{base64, noise, seal, sha256};
+use super::web::{self, encode};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use windows::core::{w, HSTRING};
+use windows::Foundation::Uri;
+use windows::Storage::Streams::RandomAccessStreamReference;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+const REDIRECT: &str = "http://127.0.0.1:8898/callback";
+const SCOPES: &str = "user-read-playback-state user-modify-playback-state user-library-read user-library-modify";
+
+/// What the account is playing, wherever that is.
+#[derive(Clone)]
+pub struct Now {
+    uri: String,
+    pub title: String,
+    pub artist: String,
+    pub device: String,
+    pub playing: bool,
+    /// Seconds, as of `at`.
+    pub position: f64,
+    pub length: f64,
+    pub at: Instant,
+    pub art: Option<Arc<Art>>,
+    liked: Option<bool>,
+}
+
+/// A Spotify Connect device of the account.
+#[derive(Clone)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub current: bool,
+}
+
+enum Wish {
+    /// Ask again now.
+    Look,
+    Transfer(String),
+    Like(String, bool),
+    Control(Command),
+}
+
+static NOW: Mutex<Option<Now>> = Mutex::new(None);
+static WISHES: OnceLock<Sender<Wish>> = OnceLock::new();
+
+pub fn now() -> Option<Now> {
+    NOW.lock().unwrap().clone()
+}
+
+static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
+/// The last title that did not match, so it is only asked about once.
+static ASKED: Mutex<String> = Mutex::new(String::new());
+
+/// Players and the Web API do not always write a title the same way.
+fn same(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    a == b || (!plain(a).is_empty() && plain(a) == plain(b))
+}
+
+fn wish(wish: Wish) {
+    if let Some(send) = WISHES.get() {
+        let _ = send.send(wish);
+    }
+}
+
+/// None when there is no like button to show. A Spotify player keeps its
+/// button while the answer for a new song is on its way.
+pub fn liked(title: &str, app: &str) -> Option<bool> {
+    WISHES.get()?;
+    let spotify = app.to_lowercase().contains("spotify");
+    let now = NOW.lock().unwrap();
+    if let Some(n) = now.as_ref().filter(|n| same(&n.title, title)) {
+        return n.liked.or(spotify.then_some(false));
+    }
+    if !spotify {
+        return None;
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if *asked != title {
+        *asked = title.into();
+        let theirs = now.as_ref().map_or("nothing", |n| n.title.as_str());
+        note(&format!("player has '{title}', Spotify reports '{theirs}'"));
+        wish(Wish::Look);
+    }
+    Some(false)
+}
+
+/// False when the press could not be acted on, so the heart must not change.
+pub fn toggle_like(title: &str) -> bool {
+    let mut now = NOW.lock().unwrap();
+    let Some(n) = now.as_mut().filter(|n| same(&n.title, title)) else {
+        note(&format!("like ignored, Spotify does not report '{title}'"));
+        wish(Wish::Look);
+        return false;
+    };
+    let Some(liked) = n.liked else {
+        note("like ignored, liked state unknown");
+        return false;
+    };
+    n.liked = Some(!liked);
+    wish(Wish::Like(n.uri.clone(), !liked));
+    true
+}
+
+/// As last reported; also asks for a fresh list.
+pub fn devices() -> Vec<Device> {
+    wish(Wish::Look);
+    DEVICES.lock().unwrap().clone()
+}
+
+pub fn transfer(id: String) {
+    wish(Wish::Transfer(id));
+}
+
+pub fn control(command: Command) {
+    if let Some(send) = WISHES.get() {
+        let _ = send.send(Wish::Control(command));
+    }
+}
+
+fn file(name: &str) -> PathBuf {
+    let base = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
+    base.join("Skylight").join(name)
+}
+
+/// One line per step, in %APPDATA%\Skylight\spotify.log. Never holds tokens.
+fn note(text: &str) {
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(file("spotify.log"));
+    if let Ok(mut log) = log {
+        let _ = writeln!(log, "{text}");
+    }
+}
+
+/// `media` is told to look again after each answer.
+pub fn start(media: Sender<Command>, side: u32) {
+    let _ = std::fs::remove_file(file("spotify.log"));
+    let Ok(id) = std::fs::read_to_string(file("spotify-id.txt")) else {
+        return note("no spotify-id.txt, Spotify is off");
+    };
+    // Some editors put a byte order mark first.
+    let id = id.trim_start_matches('\u{feff}').trim().to_string();
+    note(&format!("build 2, Client ID read, {} characters (expected 32)", id.len()));
+    let (send, receive) = channel();
+    if id.is_empty() || WISHES.set(send).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+        let kept = std::fs::read(file("spotify.key")).ok().and_then(|d| seal(&d, false).ok());
+        let mut account = Account { id, access: String::new(), until: Instant::now(), refresh: String::new() };
+        match kept.and_then(|d| String::from_utf8(d).ok()) {
+            Some(refresh) => account.refresh = refresh,
+            None => account.sign_in(),
+        }
+        let mut polls = 0u32;
+        let mut pause = Duration::ZERO;
+        loop {
+            match receive.recv_timeout(pause) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Wish::Look) => account.list_devices(),
+                Ok(wish) => {
+                    account.grant(wish);
+                    // Spotify takes a moment to report the change.
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            polls = polls.wrapping_add(1);
+            if polls % 4 == 1 {
+                account.list_devices();
+            }
+            pause = if account.poll(side, polls % 4 == 0) { Duration::from_secs(4) } else { Duration::from_secs(30) };
+            // Only asks the media thread to report again.
+            let _ = media.send(Command::Refresh(usize::MAX, super::media::What::Time));
+        }
+    });
+}
+
+struct Account {
+    id: String,
+    access: String,
+    until: Instant,
+    refresh: String,
+}
+
+impl Account {
+    /// Login in the browser (PKCE, so there is no client secret).
+    fn sign_in(&mut self) {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:8898") else {
+            return note("port 8898 is taken, cannot sign in");
+        };
+        note("opening the browser to sign in");
+        let mut random = [0u8; 48];
+        noise(&mut random);
+        let verifier = base64(&random);
+        noise(&mut random);
+        let state = base64(&random[..12]);
+        let address = format!(
+            "https://accounts.spotify.com/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={state}&code_challenge_method=S256&code_challenge={}",
+            encode(&self.id), encode(REDIRECT), encode(SCOPES), base64(&sha256(verifier.as_bytes())),
+        );
+        unsafe {
+            ShellExecuteW(None, w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL);
+        }
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            let query = request.split_whitespace().nth(1).and_then(|p| p.strip_prefix("/callback?"));
+            let Some(query) = query else { continue };
+            let value = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name));
+            if value("state=") != Some(state.as_str()) {
+                continue;
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nDone. You can close this tab.");
+            if let Some(code) = value("code=") {
+                self.token(&[
+                    ("grant_type", "authorization_code"), ("code", code),
+                    ("redirect_uri", REDIRECT), ("code_verifier", &verifier),
+                ]);
+            }
+            return;
+        }
+    }
+
+    fn token(&mut self, fields: &[(&str, &str)]) {
+        let mut form = format!("client_id={}", encode(&self.id));
+        for (key, value) in fields {
+            form += &format!("&{key}={}", encode(value));
+        }
+        let (status, body) = match web::call("POST", "accounts.spotify.com", "/api/token", None, Some(&form)) {
+            Ok(answer) => answer,
+            Err(error) => return note(&format!("token request failed: {error}")),
+        };
+        let Ok(answer) = serde_json::from_slice::<Value>(&body) else { return };
+        note(&format!("token answer: {status} {}", answer["error"].as_str().unwrap_or_default()));
+        if status != 200 {
+            // Revoked or expired: sign in again at the next start.
+            if answer["error"] == "invalid_grant" {
+                self.refresh.clear();
+                let _ = std::fs::remove_file(file("spotify.key"));
+            }
+            return;
+        }
+        self.access = answer["access_token"].as_str().unwrap_or_default().into();
+        self.until = Instant::now() + Duration::from_secs(answer["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60));
+        if let Some(refresh) = answer["refresh_token"].as_str() {
+            self.refresh = refresh.into();
+            if let Ok(locked) = seal(refresh.as_bytes(), true) {
+                let _ = std::fs::write(file("spotify.key"), locked);
+            }
+        }
+    }
+
+    fn api(&mut self, method: &str, path: &str, body: Option<&str>) -> Option<(u32, Vec<u8>)> {
+        if self.refresh.is_empty() {
+            return None;
+        }
+        if self.access.is_empty() || Instant::now() >= self.until {
+            let refresh = self.refresh.clone();
+            self.token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)]);
+        }
+        let answer = web::call(method, "api.spotify.com", path, Some(&self.access), body);
+        let name = path.split('?').next().unwrap_or(path);
+        match &answer {
+            Ok((status @ 400.., body)) => {
+                note(&format!("{method} {name}: {status} {}", String::from_utf8_lossy(body)))
+            }
+            Err(error) => note(&format!("{method} {name}: {error}")),
+            Ok((status, _)) if method != "GET" => note(&format!("{method} {name}: {status}")),
+            Ok(_) => {}
+        }
+        answer.ok()
+    }
+
+    fn list_devices(&mut self) {
+        let Some((200, body)) = self.api("GET", "/v1/me/player/devices", None) else { return };
+        let Ok(answer) = serde_json::from_slice::<Value>(&body) else { return };
+        let found = answer["devices"].as_array().into_iter().flatten().filter_map(|d| {
+            Some(Device {
+                id: d["id"].as_str()?.into(),
+                name: d["name"].as_str()?.into(),
+                current: d["is_active"].as_bool().unwrap_or(false),
+            })
+        });
+        *DEVICES.lock().unwrap() = found.collect();
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        let mut body = None;
+        let (method, path) = match wish {
+            Wish::Look => return,
+            Wish::Transfer(id) => {
+                let playing = now().is_some_and(|n| n.playing);
+                body = Some(serde_json::json!({ "device_ids": [id], "play": playing }).to_string());
+                ("PUT", "/v1/me/player".into())
+            }
+            Wish::Like(uri, on) => (if on { "PUT" } else { "DELETE" }, format!("/v1/me/library?uris={}", encode(&uri))),
+            Wish::Control(Command::Toggle) => {
+                let playing = now().is_some_and(|n| n.playing);
+                ("PUT", format!("/v1/me/player/{}", if playing { "pause" } else { "play" }))
+            }
+            Wish::Control(Command::Next) => ("POST", "/v1/me/player/next".into()),
+            Wish::Control(Command::Previous) => ("POST", "/v1/me/player/previous".into()),
+            Wish::Control(Command::Seek(to)) => ("PUT", format!("/v1/me/player/seek?position_ms={}", (to * 1000.0) as u64)),
+            Wish::Control(_) => return,
+        };
+        self.api(method, &path, body.as_deref());
+    }
+
+    /// False when it is worth waiting longer before the next look.
+    fn poll(&mut self, side: u32, recheck: bool) -> bool {
+        let Some((status, body)) = self.api("GET", "/v1/me/player", None) else { return false };
+        // Nothing is playing anywhere.
+        if status == 204 {
+            *NOW.lock().unwrap() = None;
+            return true;
+        }
+        if status != 200 {
+            return false;
+        }
+        let Ok(player) = serde_json::from_slice::<Value>(&body) else { return false };
+        let item = &player["item"];
+        let (Some(uri), Some(title)) = (item["uri"].as_str(), item["name"].as_str()) else {
+            *NOW.lock().unwrap() = None;
+            return true;
+        };
+        let before = now().filter(|n| n.uri == uri);
+        let mut liked = before.as_ref().and_then(|n| n.liked);
+        if liked.is_none() || recheck {
+            let path = format!("/v1/me/library/contains?uris={}", encode(uri));
+            if let Some((200, body)) = self.api("GET", &path, None) {
+                liked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v[0].as_bool());
+            }
+        }
+        // The second size is 300 pixels, plenty for the card.
+        let art = before.and_then(|n| n.art).or_else(|| {
+            let images = &item["album"]["images"];
+            let url = images[1]["url"].as_str().or_else(|| images[0]["url"].as_str())?;
+            let from = Uri::CreateUri(&HSTRING::from(url)).ok()?;
+            let from = RandomAccessStreamReference::CreateFromUri(&from).ok()?;
+            super::media::decode(&from.into(), side).ok().map(Arc::new)
+        });
+        let artists = item["artists"].as_array().map(|a| {
+            a.iter().filter_map(|a| a["name"].as_str()).collect::<Vec<_>>().join(", ")
+        });
+        *NOW.lock().unwrap() = Some(Now {
+            uri: uri.into(),
+            title: title.into(),
+            artist: artists.unwrap_or_default(),
+            device: player["device"]["name"].as_str().unwrap_or_default().into(),
+            playing: player["is_playing"].as_bool().unwrap_or(false),
+            position: player["progress_ms"].as_f64().unwrap_or(0.0) / 1000.0,
+            length: item["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0,
+            at: Instant::now(),
+            art,
+            liked,
+        });
+        true
+    }
+}
