@@ -7,6 +7,29 @@ pub struct Device {
     pub current: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    Context,
+    Track,
+}
+
+impl Repeat {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Context,
+            Self::Context => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controls {
+    pub shuffle: bool,
+    pub repeat: Repeat,
+}
+
 pub fn liked(_title: &str, _app: &str) -> Option<bool> {
     None
 }
@@ -20,3 +43,11 @@ pub fn devices() -> Vec<Device> {
 }
 
 pub fn transfer(_id: String) {}
+
+pub fn controls_for(_title: &str, _app: &str) -> Option<Controls> {
+    None
+}
+
+pub fn set_shuffle(_enabled: bool) {}
+
+pub fn set_repeat(_repeat: Repeat) {}

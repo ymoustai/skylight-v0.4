@@ -36,6 +36,8 @@ const SEEK_X: f32 = PAD + 48.0;
 const CONTROLS_Y: f32 = 144.0;
 /// From play to the buttons beside it.
 const STEP: f32 = 86.0;
+const SPOTIFY_STEP: f32 = 140.0;
+const SPOTIFY_PRESS_GUARD: Duration = Duration::from_millis(900);
 const VOLUME_Y: f32 = 184.0;
 const LOUD_X: f32 = PAD + 34.0;
 /// Player icons and the button for the sound list.
@@ -200,6 +202,11 @@ pub struct Music {
     back: Skip,
     toggle: Toggle,
     next: Skip,
+    shuffle: Layer,
+    repeat: Layer,
+    spotify_controls: Option<spotify::Controls>,
+    shuffle_action_at: Option<Instant>,
+    repeat_action_at: Option<Instant>,
     bead: Bead,
     /// The button already shows what a press will do; the player answers later.
     guess: Option<Instant>,
@@ -243,6 +250,7 @@ fn faces(players: &[Player]) -> Vec<(Option<*const Art>, bool)> {
 
 impl Music {
     pub fn new(ui: &Ui, main: &Shape, bubble: &Shape, track: Track, send: Sender<Command>) -> Result<Self> {
+        let spotify_controls = spotify::controls_for(&track.title, &track.app);
         let mut me = Self {
             cover: Cover::new(ui)?,
             bars: Bars::new(ui)?,
@@ -256,6 +264,11 @@ impl Music {
             back: Skip::new(ui, -1.0)?,
             toggle: Toggle::new(ui, track.playing)?,
             next: Skip::new(ui, 1.0)?,
+            shuffle: ui.layer((34.0, 34.0), |_| Ok(()))?,
+            repeat: ui.layer((34.0, 34.0), |_| Ok(()))?,
+            spotify_controls,
+            shuffle_action_at: None,
+            repeat_action_at: None,
             bead: Bead::new(ui, &main.content)?,
             guess: None,
             way: 1.0,
@@ -292,7 +305,7 @@ impl Music {
             placed: None,
         };
         let put = main.content.Children()?;
-        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip] {
+        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
             put.InsertAtTop(&layer.visual)?;
         }
         for root in [&me.back.root, &me.toggle.root, &me.next.root] {
@@ -310,6 +323,7 @@ impl Music {
         bubble.pinned.Children()?.InsertAtTop(&me.bubble.visual)?;
         me.lay(ui)?;
         me.draw_song(ui)?;
+        me.draw_spotify_controls(ui)?;
         Ok(me)
     }
 
@@ -361,6 +375,8 @@ impl Music {
         ] {
             put(root.cast()?, x + middle - side / 2.0, CONTROLS_Y - side / 2.0)?;
         }
+        put(self.shuffle.visual.cast()?, x + w / 2.0 - SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
+        put(self.repeat.visual.cast()?, x + w / 2.0 + SPOTIFY_STEP - 17.0, CONTROLS_Y - 17.0)?;
         put(self.seek.root.cast()?, x + SEEK_X, TIME_Y - 3.0)?;
         put(self.loud.root.cast()?, x + LOUD_X, VOLUME_Y - 3.0)?;
         for (i, level) in self.levels.iter().enumerate() {
@@ -368,6 +384,25 @@ impl Music {
             put(level.root.cast()?, x + level_x(w), y)?;
         }
         self.draw_loud_icons(ui)
+    }
+
+    fn draw_spotify_controls(&self, ui: &Ui) -> Result<()> {
+        let Some(state) = self.spotify_controls else {
+            return Ok(());
+        };
+        self.shuffle.redraw(ui, |c| {
+            c.disc((17.0, 17.0), 16.0, &c.white(if state.shuffle { 0.22 } else { 0.08 })?);
+            icon(c, &icons::SHUFFLE, (17.0, 17.0), 19.0, if state.shuffle { 1.0 } else { 0.52 })
+        })?;
+        self.repeat.redraw(ui, |c| {
+            let active = state.repeat != spotify::Repeat::Off;
+            c.disc((17.0, 17.0), 16.0, &c.white(if active { 0.22 } else { 0.08 })?);
+            icon(c, &icons::REPEAT, (17.0, 17.0), 19.0, if active { 1.0 } else { 0.52 })?;
+            if state.repeat == spotify::Repeat::Track {
+                c.text.draw(c.dc, "1", style(8.5, 750.0, Align::Center), (21.0, 19.0, 9.0, 10.0), &c.white(1.0)?)?;
+            }
+            Ok(())
+        })
     }
 
     fn draw_loud_icons(&self, ui: &Ui) -> Result<()> {
@@ -422,6 +457,14 @@ impl Music {
         let redraw = new_song || art(&self.track) != art(&track);
         let toggled = self.track.playing != track.playing;
         self.track = track;
+        let spotify_controls = spotify::controls_for(&self.track.title, &self.track.app);
+        if spotify_controls != self.spotify_controls {
+            self.spotify_controls = spotify_controls;
+            self.draw_spotify_controls(ui)?;
+            let visible = self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics);
+            self.shuffle.show(ui, visible && spotify_controls.is_some())?;
+            self.repeat.show(ui, visible && spotify_controls.is_some())?;
+        }
         if new_song {
             self.lines.clear();
             self.line = None;
@@ -997,6 +1040,8 @@ impl Activity for Music {
         for layer in [&self.loud_icons, &self.strip] {
             layer.show(ui, normal)?;
         }
+        self.shuffle.show(ui, (normal || tower) && self.spotify_controls.is_some())?;
+        self.repeat.show(ui, (normal || tower) && self.spotify_controls.is_some())?;
         self.lyrics.show(ui, normal && !sung && self.has_lyrics())?;
         self.list.show(ui, open && !normal && !tower)?;
         self.show_levels(ui)?;
@@ -1135,7 +1180,23 @@ impl Activity for Music {
         }
         let near = |cx: f32, cy: f32, reach: f32| (x - cx).abs() <= reach && (y - cy).abs() <= reach;
         let on = |from: f32, width: f32, cy: f32| x >= from - 8.0 && x <= from + width + 8.0 && (y - cy).abs() <= 12.0;
-        if near(w / 2.0, CONTROLS_Y, 24.0) {
+        if self.spotify_controls.is_some() && near(w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 19.0) {
+            self.touch(ui, w / 2.0 - SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
+            if self.shuffle_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
+                if let Some(state) = self.spotify_controls {
+                    spotify::set_shuffle(!state.shuffle);
+                    self.shuffle_action_at = Some(Instant::now());
+                }
+            }
+        } else if self.spotify_controls.is_some() && near(w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 19.0) {
+            self.touch(ui, w / 2.0 + SPOTIFY_STEP, CONTROLS_Y, 18.0)?;
+            if self.repeat_action_at.is_none_or(|at| at.elapsed() >= SPOTIFY_PRESS_GUARD) {
+                if let Some(state) = self.spotify_controls {
+                    spotify::set_repeat(state.repeat.next());
+                    self.repeat_action_at = Some(Instant::now());
+                }
+            }
+        } else if near(w / 2.0, CONTROLS_Y, 24.0) {
             self.touch(ui, w / 2.0, CONTROLS_Y, 27.0)?;
             pop(ui, &self.toggle.root.cast()?, 0.8)?;
             let playing = !self.toggle.playing;

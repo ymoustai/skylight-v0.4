@@ -35,6 +35,41 @@ pub struct Now {
     pub at: Instant,
     pub art: Option<Arc<Art>>,
     liked: Option<bool>,
+    shuffle: Option<bool>,
+    repeat: Option<Repeat>,
+}
+
+/// Spotify's repeat modes, kept separate from generic media commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    Context,
+    Track,
+}
+
+impl Repeat {
+    fn api_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Context => "context",
+            Self::Track => "track",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Context,
+            Self::Context => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+}
+
+/// Current Spotify-only controls, available only for a matching Spotify track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controls {
+    pub shuffle: bool,
+    pub repeat: Repeat,
 }
 
 /// A Spotify Connect device of the account.
@@ -51,6 +86,8 @@ enum Wish {
     Transfer(String),
     Like(String, bool),
     Control(Command),
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
@@ -128,6 +165,33 @@ pub fn transfer(id: String) {
 pub fn control(command: Command) {
     if let Some(send) = WISHES.get() {
         let _ = send.send(Wish::Control(command));
+    }
+}
+
+/// Returns Spotify controls only when the visible Spotify track matches the
+/// account's current Web API playback state. This also supports Spotify's local
+/// Windows session while still sending these controls through the Web API.
+pub fn controls_for(title: &str, app: &str) -> Option<Controls> {
+    if !app.to_lowercase().contains("spotify") {
+        return None;
+    }
+    let now = NOW.lock().unwrap();
+    let now = now.as_ref().filter(|n| same(&n.title, title))?;
+    Some(Controls {
+        shuffle: now.shuffle?,
+        repeat: now.repeat?,
+    })
+}
+
+pub fn set_shuffle(enabled: bool) {
+    if NOW.lock().unwrap().is_some() {
+        wish(Wish::Shuffle(enabled));
+    }
+}
+
+pub fn set_repeat(repeat: Repeat) {
+    if NOW.lock().unwrap().is_some() {
+        wish(Wish::Repeat(repeat));
     }
 }
 
@@ -311,6 +375,8 @@ impl Account {
                 ("PUT", "/v1/me/player".into())
             }
             Wish::Like(uri, on) => (if on { "PUT" } else { "DELETE" }, format!("/v1/me/library?uris={}", encode(&uri))),
+            Wish::Shuffle(enabled) => ("PUT", format!("/v1/me/player/shuffle?state={enabled}")),
+            Wish::Repeat(repeat) => ("PUT", format!("/v1/me/player/repeat?state={}", repeat.api_value())),
             Wish::Control(Command::Toggle) => {
                 let playing = now().is_some_and(|n| n.playing);
                 ("PUT", format!("/v1/me/player/{}", if playing { "pause" } else { "play" }))
@@ -370,6 +436,13 @@ impl Account {
             at: Instant::now(),
             art,
             liked,
+            shuffle: player["shuffle_state"].as_bool(),
+            repeat: match player["repeat_state"].as_str() {
+                Some("off") => Some(Repeat::Off),
+                Some("context") => Some(Repeat::Context),
+                Some("track") => Some(Repeat::Track),
+                _ => None,
+            },
         });
         true
     }
