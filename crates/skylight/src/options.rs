@@ -748,7 +748,7 @@ impl App {
                 }
                 items.push(Item::Head(""));
                 items.push(Item::Row(self.version_row()));
-                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Asks GitHub once a day. Installs nothing without your click")));
+                items.push(on(tr("Check for updates"), c.updates, Pick::Updates, tr("Checks GitHub daily. Downloads the verified installer only after you click Update")));
                 items.push(Item::Row(Row::new(tr("Quit Windows Island"), End::Nothing, Pick::Quit)));
             }
             Page::Talk => {
