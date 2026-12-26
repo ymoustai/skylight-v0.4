@@ -18,7 +18,7 @@ const ASKS: u32 = 300;
 const REPLIES: u32 = 3600;
 /// What the terminal says when a reply comes in, in place of "Stop hook feedback".
 /// Versions that do not know the setting ignore it.
-const REPLIED: &str = "Reply from Skylight";
+const REPLIED: &str = "Reply from Windows Island";
 
 /// A tool still waiting for a choice, or for another try.
 pub struct Pending {

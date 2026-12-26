@@ -26,8 +26,8 @@ impl Settings {
     pub(super) fn draw_side(&self, c: &Canvas) -> Result<()> {
         c.card((SIDE - 1.0, 24.0, 1.0, SIZE.1 - 48.0), 0.0, &c.white(0.08)?);
         c.card((18.0, 20.0, 25.0, 25.0), 6.5, &c.color(SKY, 1.0)?);
-        icon(c, &icons::LOGO, (30.5, 32.5), 18.0, 1.0)?;
-        c.text.draw(c.dc, "Skylight", style(16.0, 680.0, Align::Left), (52.0, 19.0, SIDE - 62.0, 27.0), &c.white(0.95)?)?;
+        icon(c, &icons::CAT, (30.5, 32.5), 18.0, 1.0)?;
+        c.text.draw(c.dc, "Windows Island", style(16.0, 680.0, Align::Left), (52.0, 19.0, SIDE - 62.0, 27.0), &c.white(0.95)?)?;
         self.draw_find(c)?;
         for (i, s) in SECTIONS.iter().enumerate() {
             let y = SIDE_Y + i as f32 * TAB;
