@@ -14,15 +14,15 @@ use crate::sources::lyrics::{current, Line};
 use crate::sources::apps::{belongs, Faces};
 use crate::sources::media::{Art, Command, Player, Track};
 use crate::sources::mixer::{self, Sound};
-use crate::sources::spotify;
+use crate::sources::{hid, spotify};
 use crate::sources::volume::{Output, Volume};
-use crate::ui::{Canvas, Layer, Ui};
+use crate::ui::{ms, Canvas, Layer, Ui};
 use crate::window::tallest;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::{Interface, Result};
-use windows::UI::Composition::{ContainerVisual, Visual};
+use windows::core::{Interface, Result, HSTRING};
+use windows::UI::Composition::{CompositionObject, ContainerVisual, Visual};
 
 const PAD: f32 = 22.0;
 const COVER: f32 = 60.0;
@@ -100,6 +100,11 @@ fn heart_x(w: f32) -> f32 {
     quote_x(w) - 38.0
 }
 
+/// Room for the longest device list.
+fn list_height() -> f32 {
+    (SOUND_ROW * MAX_ROWS as f32).max(6.0 * ROW + 2.0 * HEAD)
+}
+
 /// How many player icons fit beside the button for the sound list.
 fn face_room(w: f32) -> usize {
     (((output_x(w) - 28.0 - MIX_W - PAD) / FACE_STEP) as usize).min(MAX_FACES)
@@ -130,6 +135,21 @@ enum Grab {
     Volume,
     /// A row of the sound list.
     App(usize),
+}
+
+/// Height of a heading in the device list, and of the battery line.
+const HEAD: f32 = 20.0;
+/// Side of the layers the like animations play on, and their red.
+const FX: f32 = 72.0;
+const RED: (f32, f32, f32) = (1.0, 0.2, 0.32);
+const BATTERY_H: f32 = 22.0;
+
+/// A line of the device list.
+#[derive(Clone, Copy)]
+enum Entry {
+    Head(&'static str),
+    Remote(usize),
+    Local(usize),
 }
 
 /// What the open view shows below the song.
@@ -223,6 +243,12 @@ pub struct Music {
     heart: Layer,
     /// Whether the song is liked; none when Spotify does not say.
     liked: Option<bool>,
+    /// Turned-down likes already shown.
+    fails: u32,
+    battery: Layer,
+    /// The red heart with its glow, then the two halves of a broken one.
+    burst: Layer,
+    halves: [Layer; 2],
     /// Spotify devices, listed above the outputs of this computer.
     remotes: Vec<spotify::Device>,
     sheet: Sheet,
@@ -245,6 +271,16 @@ pub struct Music {
     shut: bool,
     /// Where the lines were last put, and their width.
     placed: Option<((f32, f32), f32)>,
+}
+
+/// Runs one number of a visual through (moment, value) pairs.
+fn keys(ui: &Ui, on: &CompositionObject, what: &str, steps: &[(f32, f32)], time: u64) -> Result<()> {
+    let a = ui.c.CreateScalarKeyFrameAnimation()?;
+    for &(at, value) in steps {
+        a.InsertKeyFrame(at, value)?;
+    }
+    a.SetDuration(ms(time))?;
+    on.StartAnimation(&HSTRING::from(what), &a)
 }
 
 /// What the row of players shows of them.
@@ -286,12 +322,25 @@ impl Music {
             quote: ui.layer((34.0, 34.0), |_| Ok(()))?,
             heart: ui.layer((34.0, 34.0), |_| Ok(()))?,
             liked: None,
+            fails: spotify::fails(),
+            battery: ui.layer((W, BATTERY_H), |_| Ok(()))?,
+            burst: ui.layer((FX, FX), |c| {
+                // Faint discs on top of each other make a soft glow.
+                for i in 0..12 {
+                    c.disc((FX / 2.0, FX / 2.0), 34.0 - i as f32 * 1.7, &c.color(RED, 0.045)?);
+                }
+                tinted(c, &icons::HEART, (FX / 2.0, FX / 2.0 + 0.5), 24.0, RED, 1.0)
+            })?,
+            halves: [
+                ui.layer((FX, FX), |c| tinted(c, &icons::HEART_LEFT, (FX / 2.0, FX / 2.0 + 0.5), 22.0, RED, 1.0))?,
+                ui.layer((FX, FX), |c| tinted(c, &icons::HEART_RIGHT, (FX / 2.0, FX / 2.0 + 0.5), 22.0, RED, 1.0))?,
+            ],
             remotes: vec![],
             sheet: Sheet::new(ui, &main.overlay.Children()?, (left(W) + PAD, SHEET_Y), W - PAD * 2.0)?,
             tall: 0.0,
             turned: Instant::now(),
             waiting: None,
-            list: ui.layer((W, SOUND_ROW * MAX_ROWS as f32), |_| Ok(()))?,
+            list: ui.layer((W, list_height()), |_| Ok(()))?,
             strip: ui.layer((W, STRIP_H), |_| Ok(()))?,
             levels: (0..MAX_ROWS).map(|_| Slider::new(ui, level_size(W))).collect::<Result<_>>()?,
             bubble: ui.layer((PILL, PILL), |_| Ok(()))?,
@@ -315,7 +364,7 @@ impl Music {
         main.content.Children()?.InsertAtBottom(&me.backdrop.visual)?;
         let put = main.overlay.Children()?;
         me.backdrop.visual.SetOpacity(0.0)?;
-        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
+        for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.battery, &me.list, &me.strip, &me.shuffle, &me.repeat] {
             put.InsertAtTop(&layer.visual)?;
         }
         for root in [&me.back.root, &me.toggle.root, &me.next.root] {
@@ -323,6 +372,10 @@ impl Music {
         }
         me.controls.SetOpacity(0.0)?;
         put.InsertAtTop(&me.controls)?;
+        for layer in [&me.burst, &me.halves[0], &me.halves[1]] {
+            layer.set_blur(ui, 0.0)?;
+            put.InsertAtTop(&layer.visual)?;
+        }
         for slider in [&me.seek, &me.loud].into_iter().chain(&me.levels) {
             slider.root.SetOpacity(0.0)?;
             put.InsertAtTop(&slider.root)?;
@@ -350,7 +403,8 @@ impl Music {
         self.time.resize(ui, (w - PAD * 2.0, 18.0))?;
         self.loud_icons.resize(ui, (w, 30.0))?;
         self.lyrics.resize(ui, (w - PAD * 2.0, LYRICS_H))?;
-        self.list.resize(ui, (w, SOUND_ROW * MAX_ROWS as f32))?;
+        self.list.resize(ui, (w, list_height()))?;
+        self.battery.resize(ui, (w, BATTERY_H))?;
         self.strip.resize(ui, (w, STRIP_H))?;
         self.seek.resize(ui, seek_size(w).0)?;
         self.loud.resize(ui, loud_size(w).0)?;
@@ -372,7 +426,8 @@ impl Music {
             (&self.loud_icons, (0.0, VOLUME_Y - 15.0)),
             (&self.lyrics, (PAD, LYRICS_Y)),
             (&self.quote, (quote_x(w) - 17.0, QUOTE_Y - 17.0)),
-            (&self.heart, (heart_x(w) - 17.0, QUOTE_Y - 17.0)),
+            (&self.heart, (self.heart_at() - 17.0, QUOTE_Y - 17.0)),
+            (&self.battery, (0.0, self.foot())),
             (&self.list, (0.0, LIST_Y)),
             (&self.strip, (0.0, STRIP_Y - STRIP_H / 2.0)),
         ] {
@@ -554,6 +609,17 @@ impl Music {
             let open = self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics);
             self.heart.show(ui, open && liked.is_some())?;
         }
+        if self.form == Form::Expanded {
+            self.volume_changed(ui)?;
+        }
+        self.draw_battery(ui)?;
+        self.place_heart(ui)?;
+        if self.fails != spotify::fails() {
+            self.fails = spotify::fails();
+            // A nudge: the like did not go through.
+            let at = (self.col.from + self.heart_at() - 17.0, QUOTE_Y - 17.0);
+            slide(ui, &self.heart.visual.cast()?, at, 1.0)?;
+        }
         self.run_seek(ui)?;
         self.tick(ui)
     }
@@ -620,7 +686,17 @@ impl Music {
         self.arrange(ui, self.form)
     }
 
+    fn away_volume(&self) -> Option<f32> {
+        self.remote_playback().then(spotify::volume).flatten()
+    }
+
     pub fn volume_changed(&self, ui: &Ui) -> Result<()> {
+        if let Some(level) = self.away_volume() {
+            return match self.grab {
+                Some((Grab::Volume, _)) => Ok(()),
+                _ => self.loud.set(ui, level),
+            };
+        }
         match &self.volume {
             Some(v) if !matches!(self.grab, Some((Grab::Volume, _))) => self.loud.set(ui, v.get()),
             _ => Ok(()),
@@ -776,9 +852,92 @@ impl Music {
         self.resting = resting;
     }
 
+    fn heart_at(&self) -> f32 {
+        let quoted = self.has_lyrics() || self.page == Page::Lyrics;
+        if quoted { heart_x(self.col.width) } else { quote_x(self.col.width) }
+    }
+
+    fn place_heart(&self, ui: &Ui) -> Result<()> {
+        let to = ui.v3((self.col.from + self.heart_at() - 17.0, QUOTE_Y - 17.0));
+        if self.form == Form::Expanded {
+            ui.spring_v3(&self.heart.visual, "Offset", to)
+        } else {
+            Ok(self.heart.visual.SetOffset(to)?)
+        }
+    }
+
+    /// A red heart swells with a glow, then settles into the liked button.
+    fn cheer(&self, ui: &Ui) -> Result<()> {
+        if !ui.motion {
+            return Ok(());
+        }
+        let fx = &self.burst.visual;
+        fx.SetOffset(ui.v3((self.col.from + self.heart_at() - FX / 2.0, QUOTE_Y - FX / 2.0)))?;
+        let on: CompositionObject = fx.cast()?;
+        for axis in ["Scale.X", "Scale.Y"] {
+            keys(ui, &on, axis, &[(0.0, 0.3), (0.25, 1.35), (0.4, 1.05), (0.55, 1.22), (1.0, 0.75)], 1100)?;
+        }
+        keys(ui, &on, "Opacity", &[(0.0, 0.0), (0.1, 1.0), (0.7, 1.0), (1.0, 0.0)], 1100)?;
+        keys(ui, &self.heart.visual.cast()?, "Opacity", &[(0.0, 0.0), (0.7, 0.0), (1.0, 1.0)], 1100)
+    }
+
+    /// The heart breaks in two, which fall apart and fade.
+    fn shatter(&self, ui: &Ui) -> Result<()> {
+        if !ui.motion {
+            return Ok(());
+        }
+        let (x, y) = (self.col.from + self.heart_at() - FX / 2.0, QUOTE_Y - FX / 2.0);
+        for (half, way) in self.halves.iter().zip([-1.0f32, 1.0]) {
+            half.visual.SetOffset(ui.v3((x, y)))?;
+            let at = half.visual.Offset()?;
+            let on: CompositionObject = half.visual.cast()?;
+            let s = ui.scale;
+            keys(ui, &on, "Offset.X", &[(0.0, at.x), (0.3, at.x), (0.55, at.x + way * 4.0 * s), (1.0, at.x + way * 11.0 * s)], 1000)?;
+            keys(ui, &on, "Offset.Y", &[(0.0, at.y), (0.45, at.y), (1.0, at.y + 18.0 * s)], 1000)?;
+            keys(ui, &on, "RotationAngleInDegrees", &[(0.0, 0.0), (0.3, 0.0), (1.0, way * 32.0)], 1000)?;
+            keys(ui, &on, "Opacity", &[(0.0, 1.0), (0.6, 1.0), (1.0, 0.0)], 1000)?;
+        }
+        keys(ui, &self.heart.visual.cast()?, "Opacity", &[(0.0, 0.0), (0.75, 0.0), (1.0, 1.0)], 1200)
+    }
+
+    pub fn batteries_changed(&mut self, ui: &Ui) -> Result<()> {
+        self.draw_battery(ui)?;
+        self.arrange(ui, self.form)
+    }
+
+    /// Where the battery line starts: below the lyric line, if there is one.
+    fn foot(&self) -> f32 {
+        LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }
+    }
+
+    fn draw_battery(&self, ui: &Ui) -> Result<()> {
+        let text = hid::line();
+        let w = self.col.width - PAD * 2.0;
+        self.battery.redraw(ui, |c| {
+            let small = style(12.0, 550.0, Align::Center);
+            c.text.draw(c.dc, &text, c.text.fit(&text, small, w)?, (PAD, 0.0, w, 18.0), &c.white(0.55)?)
+        })
+    }
+
+    fn entries(&self) -> Vec<Entry> {
+        let mut all = vec![];
+        if !self.remotes.is_empty() {
+            all.push(Entry::Head("Spotify"));
+            all.extend((0..self.remotes.len()).map(Entry::Remote));
+            all.push(Entry::Head("This PC"));
+        }
+        all.extend((0..self.outputs.len()).map(Entry::Local));
+        all
+    }
+
+    fn list_end(&self) -> f32 {
+        self.entries().iter().map(|e| if matches!(e, Entry::Head(_)) { HEAD } else { ROW }).sum()
+    }
+
     fn draw_header(&self, ui: &Ui) -> Result<()> {
         let button = match self.liked {
-            Some(_) => 76.0,
+            Some(_) if self.has_lyrics() || self.page == Page::Lyrics => 76.0,
+            Some(_) => 38.0,
             None if self.has_lyrics() || self.page == Page::Lyrics => 38.0,
             None => 0.0,
         };
@@ -866,17 +1025,27 @@ impl Music {
     fn draw_list(&self, ui: &Ui) -> Result<()> {
         let w = self.col.width;
         self.list.redraw(ui, |c| {
-            let remotes = self.remotes.iter().map(|d| (format!("Spotify: {}", d.name), d.current, &icons::HEADPHONES));
-            let local = self.outputs.iter().map(|o| (o.name.clone(), o.current, &icons::SPEAKER));
-            for (i, (name, current, shape)) in remotes.chain(local).enumerate() {
-                let middle = (i as f32 + 0.5) * ROW;
+            let mut top = 0.0;
+            for entry in self.entries() {
+                let (name, current, shape) = match entry {
+                    Entry::Head(text) => {
+                        let area = (PAD, top + 2.0, w - PAD * 2.0, 16.0);
+                        c.text.draw(c.dc, text, style(11.5, 650.0, Align::Left), area, &c.white(0.45)?)?;
+                        top += HEAD;
+                        continue;
+                    }
+                    Entry::Remote(i) => (&self.remotes[i].name, self.remotes[i].current, &icons::HEADPHONES),
+                    Entry::Local(i) => (&self.outputs[i].name, self.outputs[i].current, &icons::SPEAKER),
+                };
+                let middle = top + ROW / 2.0;
                 let alpha = if current { 1.0 } else { 0.7 };
                 icon(c, shape, (PAD + 11.0, middle), 20.0, alpha)?;
                 let area = (PAD + 32.0, middle - 12.0, w - PAD * 2.0 - 64.0, 24.0);
-                c.text.draw(c.dc, &name, style(15.0, 550.0, Align::Left), area, &c.white(alpha)?)?;
+                c.text.draw(c.dc, name, style(15.0, 550.0, Align::Left), area, &c.white(alpha)?)?;
                 if current {
                     icon(c, &icons::CHECK, (w - PAD - 10.0, middle), 18.0, 1.0)?;
                 }
+                top += ROW;
             }
             Ok(())
         })
@@ -1071,7 +1240,7 @@ impl Activity for Music {
         let w = self.col.width;
         match form {
             Form::Expanded if self.page == Page::Outputs => {
-                (w, LIST_Y + ROW * (self.remotes.len() + self.outputs.len()) as f32 + 14.0)
+                (w, LIST_Y + self.list_end() + 14.0)
             }
             Form::Expanded if self.page == Page::Sounds => {
                 (w, LIST_Y + SOUND_ROW * self.rows.len().max(1) as f32 + 12.0)
@@ -1079,7 +1248,7 @@ impl Activity for Music {
             Form::Expanded if self.towers() => (w, self.tall),
             // As high as with a line under the player, also while waiting for some.
             Form::Expanded if self.aside() => (w, LYRICS_Y + LYRICS_H + 8.0),
-            Form::Expanded => (w, LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }),
+            Form::Expanded => (w, self.foot() + if hid::line().is_empty() { 0.0 } else { BATTERY_H }),
             Form::Wings(from, to) => (to - from, PILL),
             Form::Bar(_) if self.resting => (PILL, PILL),
             // Keep room after the waveform before the next app's glyphs begin.
@@ -1104,6 +1273,7 @@ impl Activity for Music {
                 v.open();
                 self.loud.set(ui, v.get())?;
             }
+            self.volume_changed(ui)?;
         }
         let open = form == Form::Expanded;
         self.shut &= open;
@@ -1131,7 +1301,12 @@ impl Activity for Music {
         self.draw_quote(ui)?;
         self.quote.show(ui, tower || (normal && (sung || self.has_lyrics())))?;
         self.draw_heart(ui)?;
+        self.place_heart(ui)?;
         self.heart.show(ui, (normal || tower) && self.liked.is_some())?;
+        self.draw_battery(ui)?;
+        let foot = ui.v3((self.col.from, self.foot()));
+        ui.spring_v3(&self.battery.visual, "Offset", foot)?;
+        self.battery.show(ui, normal && !sung && !hid::line().is_empty())?;
         self.sheet.show(ui, sung && self.waiting.is_none())?;
         // The clock and the buttons ride on the bottom edge.
         let (x, low) = (self.col.from, self.low());
@@ -1207,7 +1382,12 @@ impl Activity for Music {
                 }
             } else if grab == Grab::Volume {
                 self.loud.set(ui, at)?;
-                if let Some(v) = &self.volume {
+                if self.away_volume().is_some() {
+                    // Spotify is told once, on letting go.
+                    if what == Pointer::Up {
+                        spotify::set_volume(at);
+                    }
+                } else if let Some(v) = &self.volume {
                     v.set(at);
                 }
             } else {
@@ -1251,15 +1431,25 @@ impl Activity for Music {
             return Ok(true);
         }
         if self.page == Page::Outputs {
-            let row = ((y - LIST_Y) / ROW).floor();
-            let first = self.remotes.len();
-            if row >= 0.0 && (row as usize) < first {
-                spotify::transfer(self.remotes[row as usize].id.clone());
-            } else if row >= 0.0 && (row as usize - first) < self.outputs.len() {
-                let picked = self.outputs.swap_remove(row as usize - first);
-                if let Some(v) = &mut self.volume {
-                    let _ = v.choose(&picked);
+            let mut top = LIST_Y;
+            for entry in self.entries() {
+                let high = if matches!(entry, Entry::Head(_)) { HEAD } else { ROW };
+                if y < top || y >= top + high {
+                    top += high;
+                    continue;
                 }
+                match entry {
+                    // A heading is not a choice.
+                    Entry::Head(_) => return Ok(true),
+                    Entry::Remote(i) => spotify::transfer(self.remotes[i].id.clone()),
+                    Entry::Local(i) => {
+                        let picked = self.outputs.swap_remove(i);
+                        if let Some(v) = &mut self.volume {
+                            let _ = v.choose(&picked);
+                        }
+                    }
+                }
+                break;
             }
             self.turn(ui, Page::Controls)?;
             self.volume_changed(ui)?;
@@ -1271,11 +1461,15 @@ impl Activity for Music {
             return Ok(true);
         }
         if let Some(liked) = self.liked {
-            if (x - heart_x(w)).abs() <= 18.0 && (y - QUOTE_Y).abs() <= 18.0 {
+            if (x - self.heart_at()).abs() <= 18.0 && (y - QUOTE_Y).abs() <= 18.0 {
                 if spotify::toggle_like(&self.track.title) {
                     self.liked = Some(!liked);
-                    pop(ui, &self.heart.visual.cast()?, 0.8)?;
                     self.draw_heart(ui)?;
+                    if liked {
+                        self.shatter(ui)?;
+                    } else {
+                        self.cheer(ui)?;
+                    }
                 }
                 return Ok(true);
             }

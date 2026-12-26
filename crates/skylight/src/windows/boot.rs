@@ -14,7 +14,6 @@ pub fn main() -> Result<()> {
         return Ok(());
     }
     if !connect::complete() {
-        crate::i18n::set(config::Config::load().lang);
         // Opened inside the zip, which unpacks this one file only.
         let text = windows::core::HSTRING::from(crate::i18n::tr("Please unpack the whole zip first, then open Install in the unpacked folder."));
         let title = windows::core::HSTRING::from("Windows Island");

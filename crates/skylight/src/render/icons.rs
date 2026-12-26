@@ -116,6 +116,15 @@ pub const HEART: Icon = Icon {
            C18.8 4.2 21 6 21 8.8 C21 12 19 15.2 12 20 Z",
     line: "", pen: (0.0, 0.0),
 };
+/// The two sides of a broken heart.
+pub const HEART_LEFT: Icon = Icon {
+    fill: "M12 20 C5 15.2 3 12 3 8.8 C3 6 5.2 4.2 7.6 4.2 C9.6 4.2 11.2 5.4 12 7 L10.4 10 L13 12.5 L11 15.5 Z",
+    line: "", pen: (0.0, 0.0),
+};
+pub const HEART_RIGHT: Icon = Icon {
+    fill: "M12 7 C12.8 5.4 14.4 4.2 16.4 4.2 C18.8 4.2 21 6 21 8.8 C21 12 19 15.2 12 20 L11 15.5 L13 12.5 L10.4 10 Z",
+    line: "", pen: (0.0, 0.0),
+};
 pub const HEART_LINE: Icon = Icon { fill: "", line: HEART.fill, pen: (0.0, 1.6) };
 /// A cat's face: eyes shut, a little mouth and whiskers.
 pub const CAT: Icon = Icon {

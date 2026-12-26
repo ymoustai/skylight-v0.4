@@ -99,7 +99,6 @@ pub enum Which {
     Swipe,
     Memory,
     Font,
-    Language,
     NotchLayout,
     SplitLength,
     /// Shape and colour of what is worn, by its place in the list.
@@ -132,6 +131,8 @@ pub enum Pick {
     RenameDraft,
     /// Puts the clipboard into the name being typed.
     PasteName,
+    SpotifyPaste,
+    SpotifyConnect,
     SetName(Named, String),
     /// Starts typing a nickname for this pet.
     NamePet(Animal),

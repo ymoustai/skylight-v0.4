@@ -4,7 +4,7 @@
 use super::*;
 use crate::guide::Step;
 use crate::island::pet::Why;
-use crate::i18n::{Lang, fill, tr, tr_ctx};
+use crate::i18n::{fill, tr, tr_ctx};
 #[cfg(windows)]
 use crate::lens;
 use crate::settings::Item;
@@ -39,7 +39,6 @@ const CORNERS: [Corner; 7] = [
 const MOTIONS: [Motion; 3] = [Motion::Windows, Motion::On, Motion::Off];
 const HIDING: [Hide; 3] = [Hide::Off, Hide::Apps, Hide::Always];
 const MEMORY: [Shown; 3] = [Shown::Off, Shown::Open, Shown::Bar];
-const LANGS: [Lang; 4] = [Lang::Khmer, Lang::English, Lang::Chinese, Lang::Turkish];
 
 fn switch(label: &str, on: bool, pick: Pick) -> Row {
     Row::new(label, End::Switch(on), pick)
@@ -734,10 +733,6 @@ impl App {
                 };
                 #[cfg(any(windows, target_os = "macos"))]
                 items.push(on(tr("Hide from screenshots and sharing"), c.private, Pick::Private, glass));
-                items.push(Item::List {
-                    label: tr("Language"), options: vec!["Khmer (ខ្មែរ)", "English", "Chinese (简体中文)", "Turkish (Türkçe)"],
-                    at: LANGS.iter().position(|l| *l == c.lang.shown()), what: Which::Language,
-                });
                 items.push(Item::Choice {
                     label: tr("Font"), note: String::new(), options: FONTS.iter().map(|f| tr(f.0)).collect(),
                     at: FONTS.iter().position(|f| f.1 == c.font.as_deref()), what: Which::Font,
@@ -762,6 +757,24 @@ impl App {
         }
         if let Some(item) = self.diagnostic_item() {
             items.insert(0, item);
+        }
+        #[cfg(windows)]
+        if page == Page::Music {
+            use crate::guide::Button;
+            let (note, good) = crate::sources::spotify::status();
+            items.push(Item::Head("Spotify"));
+            let paste = Button { text: "Paste".into(), main: false, pick: Pick::SpotifyPaste };
+            items.push(Item::Link { label: "Client ID".into(), note: "From your app at developer.spotify.com".into(), good: None, button: paste });
+            let go = Button { text: "Connect".into(), main: good != Some(true), pick: Pick::SpotifyConnect };
+            items.push(Item::Link { label: "Spotify account".into(), note: note.into(), good, button: go });
+            items.push(Item::Hint("Redirect URI for your app: http://127.0.0.1:8898/callback".into()));
+        }
+        if page == Page::General {
+            let batteries = crate::sources::hid::line();
+            if !batteries.is_empty() {
+                items.push(Item::Head("Batteries"));
+                items.push(Item::Hint(batteries));
+            }
         }
         items
     }
@@ -1092,6 +1105,12 @@ impl App {
                 picture::choose_custom_theme(self.custom_store.dir.clone());
                 return Ok(());
             }
+            Pick::SpotifyPaste => {
+                if let Some(text) = window::clipboard(self.windows.input) {
+                    crate::sources::spotify::set_id(&text);
+                }
+            }
+            Pick::SpotifyConnect => crate::sources::spotify::connect(),
             Pick::PasteName => {
                 if let Some(text) = window::clipboard(self.windows.input) {
                     if let Some(s) = &mut self.settings {
@@ -1302,7 +1321,6 @@ impl App {
             }
             Pick::Choose(Which::Memory, i) => c.memory = MEMORY[i],
             Pick::Choose(Which::Font, i) => c.font = FONTS[i].1.map(Into::into),
-            Pick::Choose(Which::Language, i) => c.lang = LANGS[i],
             Pick::Picture => picture::choose(c.theme.slot()),
             Pick::NoPicture => {
                 let slot = c.theme.slot();
@@ -1556,18 +1574,7 @@ impl App {
         if now.notch != before.notch {
             self.windows.hang(now.notch)?;
         }
-        let words = now.lang != before.lang;
-        if words {
-            crate::i18n::set(now.lang);
-            self.clock();
-            // The menu's rows were written in the other language.
-            let menu_page = self.views.menu.as_ref().map_or(Page::Main, |m| m.page);
-            self.fill_menu(menu_page, None)?;
-            if let Some(settings) = &self.settings {
-                settings.frame.set_title(tr("Windows Island settings"));
-            }
-        }
-        if words || now.font != before.font {
+        if now.font != before.font {
             self.set_font()?;
             self.repaint()?;
         }

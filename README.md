@@ -2,15 +2,15 @@
 
 <img src="crates/skylight/assets/logo.svg" alt="" width="96">
 
-# Skylight
+# Windows Island
 
-**A lightweight, native island for the top of your Windows 11, macOS or Linux desktop.**
+**A lightweight, native island for the top of your Windows 11 desktop.**
 
-[![Latest release](https://img.shields.io/github/v/release/COPPSARY/skylight?label=release)](https://github.com/COPPSARY/skylight/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/ymoustai/skylight-v0.4?label=release)](https://github.com/ymoustai/skylight-v0.4/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Systems](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-informational)
+![System](https://img.shields.io/badge/runs%20on-Windows%2011-informational)
 
-[Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing) · [Sponsor](https://github.com/sponsors/COPPSARY)
+[Download](#download) · [Install](#install) · [Documentation](#documentation) · [Privacy](#privacy) · [Build](#build) · [Contributing](#contributing)
 
 <a href="https://www.producthunt.com/products/skylight-5?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-skylight-5"><img src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1379889&theme=neutral&period=daily" alt="Skylight, #3 Product of the Day on Product Hunt" width="250" height="54"></a>
 
@@ -45,19 +45,18 @@ when you point at it, and gets out of the way of your windows.
 | <img src="docs/images/theme-edgerunners.png" alt="The open island in the Edgerunners theme, yellow with cut corners" width="260"> | <img src="docs/images/theme-spider.png" alt="The open island in the Spider-Man theme, red with two cut corners" width="260"> | <img src="docs/images/theme-hunter.png" alt="The open island in the Hunter x Hunter theme, green with cut corners" width="260"> |
 
 It is written in Rust and small: about 5 MB of memory at rest on Windows, and 10 to 20 MB while you use it.
-macOS and Linux need [a little](docs/macos.md#what-is-different) [more](docs/linux.md#what-is-different).
 
 ## Download
 
-| | Windows | macOS | Linux |
-|---|---|---|---|
-| **File** | [SkylightSetup.exe][exe] | [skylight-macos.dmg][dmg] | [skylight-linux-x86_64.tar.gz][tar] |
-| **Other** | [skylight.zip][zip], with scripts | | |
-| **Needs** | Windows 11 | macOS 13 or later | Ubuntu 22.04 or newer, or as new a system |
-| **Processor** | Intel or AMD, 64-bit | Apple silicon or Intel | Intel or AMD, 64-bit |
-| **Guide** | [Windows guide](docs/windows.md) | [macOS guide](docs/macos.md) | [Linux guide](docs/linux.md) |
+| | Windows |
+|---|---|
+| **Installer** | [SkylightSetup.exe][exe] |
+| **Portable** | [skylight.zip][zip], with scripts |
+| **Needs** | Windows 11 |
+| **Processor** | Intel or AMD, 64-bit |
+| **Guide** | [Windows guide](docs/windows.md) |
 
-[All releases](https://github.com/COPPSARY/skylight/releases) · [Checksums][sums]
+[All releases](https://github.com/ymoustai/skylight-v0.4/releases) · [Checksums][sums]
 
 ## Install
 
@@ -67,27 +66,6 @@ Open [SkylightSetup.exe][exe]. No administrator rights needed. Windows may warn 
 programs are not signed.
 
 [Full Windows guide](docs/windows.md): scripts, updating, removing, problems
-
-### macOS
-
-Open [skylight-macos.dmg][dmg], drag Skylight onto Applications and open it there. macOS stops it the
-first time: allow it in System Settings, under Privacy & Security, with **Open Anyway**.
-
-[Full macOS guide](docs/macos.md): permissions, the notch, what is different, removing, problems
-
-### Linux
-
-Download [skylight-linux-x86_64.tar.gz][tar], then run this where you saved it. No root needed:
-
-```sh
-tar -xzf skylight-linux-x86_64.tar.gz
-./skylight-linux-x86_64/install.sh
-```
-
-On GNOME 45 or newer it also adds [a small extension](docs/linux.md#the-gnome-extension), so the island can hide
-over any window, blur what is behind its glass, and bring your player to the front. Sign out and in once to load it.
-
-[Full Linux guide](docs/linux.md): what it needs, what is different, updating, removing, problems
 
 > [!NOTE]
 > Skylight asks before connecting to an AI tool for the first time. If you choose **Connect**,
@@ -103,7 +81,7 @@ over any window, blur what is behind its glass, and bring your player to the fro
 | Click the gear beside the open island | All settings |
 | Right-click | Quick settings, and quit |
 | Rest the pointer on the middle of the top edge | Call it back while it is hidden |
-| Ctrl+Alt+I (Control+Option+I on a Mac) | Open or close it from anywhere |
+| Ctrl+Alt+I | Open or close it from anywhere |
 
 The [user guide](docs/guide.md) has the rest.
 
@@ -116,8 +94,6 @@ The [user guide](docs/guide.md) has the rest.
 | Your system | |
 |---|---|
 | [Windows](docs/windows.md) | Install, update, remove, files, problems |
-| [macOS](docs/macos.md) | The same, and permissions, notch and differences |
-| [Linux](docs/linux.md) | The same, and what it needs, its GNOME extension and differences |
 
 | Using it | |
 |---|---|
@@ -128,7 +104,7 @@ The [user guide](docs/guide.md) has the rest.
 
 | Working on it | |
 |---|---|
-| [Building](docs/building.md) | Tools for each system, folders, packing a release |
+| [Building](docs/building.md) | Windows tools, folders, packing a release |
 | [Contributing](CONTRIBUTING.md) | How to help, and what matters here |
 | [Security](SECURITY.md) | Reporting a problem privately |
 
@@ -137,20 +113,17 @@ The [user guide](docs/guide.md) has the rest.
 **AI tools.** Replies of finished sessions, questions, and commands waiting for your permission, go from the
 tool to the island on this PC only. What you write back goes only to the tool you answer. All of it
 is kept in memory, never saved. Prompts and account tokens are never passed on. Settings can turn reply text off, or hide
-the island from screen sharing (not on Linux).
+the island from screen sharing.
 
 **Voice chat.** The voice chat app tells the island who is in your channel and who is talking. This is
 never saved, and the island does not hear or record the call. Pictures come from the
-chat service. The sign-in is kept encrypted for your Windows account, or in your keychain on a
-Mac, until you turn this off or uninstall. On Linux it is a file only you can read, not
-encrypted.
+chat service. The sign-in is kept encrypted for your Windows account until you turn this off or uninstall.
 
 While the second step of its setup guide is open, coming back to the settings window looks at the
 clipboard once for an app ID, which is a long number. Anything else is ignored and never kept.
 
 **Glass.** The island looks at the part of the screen behind it. That picture is blurred, kept
-in memory only, and replaced many times a second. On Linux its GNOME extension hands it that
-picture, and gives it to no other program. On macOS it does not look at the screen.
+in memory only, and replaced many times a second.
 
 **Chat messages.** The text of a chat message is dropped as its notification is read, and is neither shown nor saved.
 The photo of who wrote comes from a file of the chat app on this PC, which the list of
@@ -177,13 +150,13 @@ says nothing about you or your version. A new version is only downloaded and ins
 
 You need [Rust](https://rustup.rs), and:
 
-| Windows | macOS | Linux |
-|---|---|---|
-| The MSVC toolchain and the Windows 11 SDK | The Xcode command line tools | A C compiler |
+| Windows |
+|---|
+| The MSVC toolchain and the Windows 11 SDK |
 
 ```sh
-git clone https://github.com/COPPSARY/skylight.git
-cd skylight
+git clone https://github.com/ymoustai/skylight-v0.4.git
+cd skylight-v0.4
 cargo build --release --workspace
 ```
 
@@ -193,13 +166,8 @@ build, where things are, and how a release is made.
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) tells how.
-[Report a bug or share an idea](https://github.com/COPPSARY/skylight/issues/new/choose), but report
+[Report a bug or share an idea](https://github.com/ymoustai/skylight-v0.4/issues/new/choose), but report
 security problems privately, as [SECURITY.md](SECURITY.md) describes.
-
-## Support
-
-If Skylight is useful to you, you can [sponsor COPPSARY on GitHub](https://github.com/sponsors/COPPSARY),
-which helps us keep working on it. It is optional, and a star or a good bug report helps too.
 
 ## License
 
@@ -211,8 +179,6 @@ shown in `docs/images`, are not under the MIT License. They belong to their owne
 
 Names and marks of other products belong to their owners. Skylight is not made or endorsed by them.
 
-[exe]: https://github.com/COPPSARY/skylight/releases/latest/download/SkylightSetup.exe
-[zip]: https://github.com/COPPSARY/skylight/releases/latest/download/skylight.zip
-[dmg]: https://github.com/COPPSARY/skylight/releases/latest/download/skylight-macos.dmg
-[tar]: https://github.com/COPPSARY/skylight/releases/latest/download/skylight-linux-x86_64.tar.gz
-[sums]: https://github.com/COPPSARY/skylight/releases/latest/download/SHA256SUMS.txt
+[exe]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/SkylightSetup.exe
+[zip]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/skylight.zip
+[sums]: https://github.com/ymoustai/skylight-v0.4/releases/latest/download/SHA256SUMS.txt

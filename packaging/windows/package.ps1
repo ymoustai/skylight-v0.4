@@ -21,8 +21,14 @@ $files += (Join-Path $root 'README.md'), (Join-Path $root 'LICENSE'), (Join-Path
 $zip = Join-Path $root 'target\skylight.zip'
 Compress-Archive $files $zip -Force
 "Packed $zip"
-$iscc = @((Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source, (Join-Path $root 'target\tools\inno\ISCC.exe')) +
-    @($env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:LOCALAPPDATA\Programs" | ForEach-Object { "$_\Inno Setup *\ISCC.exe" }) |
+$iscc = @(
+    (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source,
+    (Join-Path $root 'target\tools\inno\ISCC.exe'),
+    (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:USERPROFILE 'AppData\Local\Programs\Inno Setup 6\ISCC.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+) |
     Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Resolve-Path $_).Path } | Select-Object -First 1
 if (-not $iscc) { throw 'The setup was not built, because its compiler (ISCC.exe) was not found.' }
 $version = [regex]::Match((Get-Content (Join-Path $root 'Cargo.toml') -Raw), '(?m)^version = "(.+?)"').Groups[1].Value

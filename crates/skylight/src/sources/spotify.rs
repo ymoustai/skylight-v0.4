@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING};
@@ -37,6 +38,8 @@ pub struct Now {
     liked: Option<bool>,
     shuffle: Option<bool>,
     repeat: Option<Repeat>,
+    /// Of the device it plays on, when that can be changed.
+    volume: Option<u32>,
 }
 
 /// Spotify's repeat modes, kept separate from generic media commands.
@@ -88,6 +91,8 @@ enum Wish {
     Control(Command),
     Shuffle(bool),
     Repeat(Repeat),
+    Volume(u32),
+    Connect,
 }
 
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
@@ -121,11 +126,64 @@ fn wish(wish: Wish) {
     }
 }
 
+static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// Counts likes that Spotify turned down.
+static FAILS: AtomicU32 = AtomicU32::new(0);
+
+pub fn fails() -> u32 {
+    FAILS.load(Relaxed)
+}
+
+pub fn volume() -> Option<f32> {
+    now()?.volume.map(|v| v as f32 / 100.0)
+}
+
+pub fn set_volume(to: f32) {
+    let percent = (to.clamp(0.0, 1.0) * 100.0).round() as u32;
+    if let Some(n) = NOW.lock().unwrap().as_mut() {
+        n.volume = Some(percent);
+    }
+    wish(Wish::Volume(percent));
+}
+
+fn read_id() -> String {
+    let id = std::fs::read_to_string(file("spotify-id.txt")).unwrap_or_default();
+    // Some editors put a byte order mark first.
+    id.trim_start_matches('\u{feff}').trim().to_string()
+}
+
+/// How the connection is doing, and whether it is good.
+pub fn status() -> (&'static str, Option<bool>) {
+    match (CONNECTED.load(Relaxed), read_id().is_empty()) {
+        (true, _) => ("Connected", Some(true)),
+        (false, true) => ("Copy your app's Client ID, then paste it here", None),
+        (false, false) => ("Not connected. Press Connect and approve in the browser", Some(false)),
+    }
+}
+
+/// Keeps a Client ID, if the text looks like one.
+pub fn set_id(text: &str) {
+    let id = text.trim();
+    if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+        let _ = std::fs::write(file("spotify-id.txt"), id);
+    } else {
+        note("the pasted text is not a Client ID");
+    }
+}
+
+pub fn connect() {
+    wish(Wish::Connect);
+}
+
 /// None when there is no like button to show. A Spotify player keeps its
 /// button while the answer for a new song is on its way.
 pub fn liked(title: &str, app: &str) -> Option<bool> {
     WISHES.get()?;
     let spotify = app.to_lowercase().contains("spotify");
+    if !CONNECTED.load(Relaxed) {
+        // Still shown once set up: pressing it signs in.
+        return (spotify && !read_id().is_empty()).then_some(false);
+    }
     let now = NOW.lock().unwrap();
     if let Some(n) = now.as_ref().filter(|n| same(&n.title, title)) {
         return n.liked.or(spotify.then_some(false));
@@ -145,6 +203,11 @@ pub fn liked(title: &str, app: &str) -> Option<bool> {
 
 /// False when the press could not be acted on, so the heart must not change.
 pub fn toggle_like(title: &str) -> bool {
+    if !CONNECTED.load(Relaxed) {
+        note("like pressed while not connected, signing in");
+        connect();
+        return false;
+    }
     let mut now = NOW.lock().unwrap();
     let Some(n) = now.as_mut().filter(|n| same(&n.title, title)) else {
         note(&format!("like ignored, Spotify does not report '{title}'"));
@@ -219,36 +282,46 @@ fn note(text: &str) {
 /// `media` is told to look again after each answer.
 pub fn start(media: Sender<Command>, side: u32) {
     let _ = std::fs::remove_file(file("spotify.log"));
-    let Ok(id) = std::fs::read_to_string(file("spotify-id.txt")) else {
-        return note("no spotify-id.txt, Spotify is off");
-    };
-    // Some editors put a byte order mark first.
-    let id = id.trim_start_matches('\u{feff}').trim().to_string();
-    note(&format!("build 2, Client ID read, {} characters (expected 32)", id.len()));
     let (send, receive) = channel();
-    if id.is_empty() || WISHES.set(send).is_err() {
+    if WISHES.set(send).is_err() {
         return;
     }
     std::thread::spawn(move || {
         unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
         let kept = std::fs::read(file("spotify.key")).ok().and_then(|d| seal(&d, false).ok());
-        let mut account = Account { id, access: String::new(), until: Instant::now(), refresh: String::new() };
+        let mut account = Account { id: read_id(), access: String::new(), until: Instant::now(), refresh: String::new() };
+        note(&format!("Client ID: {} characters (expected 32)", account.id.len()));
         match kept.and_then(|d| String::from_utf8(d).ok()) {
             Some(refresh) => account.refresh = refresh,
-            None => account.sign_in(),
+            None if !account.id.is_empty() => account.sign_in(),
+            None => {}
         }
         let mut polls = 0u32;
         let mut pause = Duration::ZERO;
         loop {
+            CONNECTED.store(!account.refresh.is_empty(), Relaxed);
             match receive.recv_timeout(pause) {
                 Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Wish::Look) => account.list_devices(),
+                Ok(Wish::Connect) => {
+                    account.id = read_id();
+                    account.refresh.clear();
+                    account.access.clear();
+                    if !account.id.is_empty() {
+                        account.sign_in();
+                    }
+                }
                 Ok(wish) => {
                     account.grant(wish);
                     // Spotify takes a moment to report the change.
                     std::thread::sleep(Duration::from_millis(400));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            CONNECTED.store(!account.refresh.is_empty(), Relaxed);
+            if account.refresh.is_empty() {
+                pause = Duration::from_secs(3600);
+                continue;
             }
             polls = polls.wrapping_add(1);
             if polls % 4 == 1 {
@@ -287,8 +360,14 @@ impl Account {
         unsafe {
             ShellExecuteW(None, w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL);
         }
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
+        let _ = listener.set_nonblocking(true);
+        let until = Instant::now() + Duration::from_secs(180);
+        while Instant::now() < until {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let mut buffer = [0u8; 4096];
             let read = stream.read(&mut buffer).unwrap_or(0);
@@ -375,8 +454,13 @@ impl Account {
 
     fn grant(&mut self, wish: Wish) {
         let mut body = None;
+        let like = match &wish {
+            Wish::Like(uri, on) => Some((uri.clone(), *on)),
+            _ => None,
+        };
         let (method, path) = match wish {
-            Wish::Look => return,
+            Wish::Look | Wish::Connect => return,
+            Wish::Volume(percent) => ("PUT", format!("/v1/me/player/volume?volume_percent={percent}")),
             Wish::Transfer(id) => {
                 let playing = now().is_some_and(|n| n.playing);
                 body = Some(serde_json::json!({ "device_ids": [id], "play": playing }).to_string());
@@ -394,7 +478,13 @@ impl Account {
             Wish::Control(Command::Seek(to)) => ("PUT", format!("/v1/me/player/seek?position_ms={}", (to * 1000.0) as u64)),
             Wish::Control(_) => return,
         };
-        self.api(method, &path, body.as_deref());
+        let done = self.api(method, &path, body.as_deref()).is_some_and(|(status, _)| status < 300);
+        if let (Some((uri, on)), false) = (like, done) {
+            if let Some(n) = NOW.lock().unwrap().as_mut().filter(|n| n.uri == uri) {
+                n.liked = Some(!on);
+            }
+            FAILS.fetch_add(1, Relaxed);
+        }
     }
 
     /// False when it is worth waiting longer before the next look.
@@ -447,6 +537,9 @@ impl Account {
             at: Instant::now(),
             art,
             liked,
+            volume: player["device"]["volume_percent"].as_u64()
+                .filter(|_| player["device"]["supports_volume"].as_bool() != Some(false))
+                .map(|v| v.min(100) as u32),
             shuffle: player["shuffle_state"].as_bool(),
             repeat: match player["repeat_state"].as_str() {
                 Some("off") => Some(Repeat::Off),

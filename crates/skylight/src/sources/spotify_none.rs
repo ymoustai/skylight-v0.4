@@ -38,6 +38,24 @@ pub fn toggle_like(_title: &str) -> bool {
     false
 }
 
+pub fn fails() -> u32 {
+    0
+}
+
+pub fn volume() -> Option<f32> {
+    None
+}
+
+pub fn set_volume(_to: f32) {}
+
+pub fn status() -> (&'static str, Option<bool>) {
+    ("Only on Windows", None)
+}
+
+pub fn set_id(_text: &str) {}
+
+pub fn connect() {}
+
 pub fn devices() -> Vec<Device> {
     vec![]
 }

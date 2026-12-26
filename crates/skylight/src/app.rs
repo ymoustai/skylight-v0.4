@@ -384,6 +384,7 @@ pub fn run() -> Result<()> {
         let _ = power::start(a.windows.input);
         a.powered()?;
         sources::bluetooth::start();
+        sources::hid::start();
         a.measure()?;
         sources::calls::start((call::ICON * a.ui.scale) as u32);
         a.set_keys();
@@ -509,7 +510,6 @@ fn font(config: &Config) -> Option<&str> {
 impl App {
     fn new() -> Result<Self> {
         let mut config = Config::load();
-        crate::i18n::set(config.lang);
         let mut custom_store = crate::custom::CustomStore::load();
         let custom_trouble = custom_store.trouble.clone();
         // The look itself is in the settings, with any change made since.
@@ -1322,6 +1322,12 @@ impl App {
                 Event::Unsent(session, text) => {
                     if self.views.ai.as_mut().map_or(Ok(false), |v| v.unsent(&self.ui, session, text))? {
                         self.alert(Kind::Ai)?;
+                    }
+                }
+                Event::Batteries => {
+                    if let Some(m) = &mut self.views.music {
+                        m.batteries_changed(&self.ui)?;
+                        self.refresh()?;
                     }
                 }
                 Event::Device(mut device) => {

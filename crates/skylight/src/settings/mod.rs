@@ -37,8 +37,6 @@ mod glass;
 mod list;
 mod live;
 mod map;
-#[cfg(test)]
-pub use map::names;
 pub use find::results;
 mod pets;
 mod studio;

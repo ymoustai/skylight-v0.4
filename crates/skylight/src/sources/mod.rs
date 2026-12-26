@@ -28,6 +28,8 @@ pub mod power;
 pub mod run;
 #[cfg_attr(not(windows), path = "spotify_none.rs")]
 pub mod spotify;
+#[cfg_attr(not(windows), path = "hid_none.rs")]
+pub mod hid;
 pub mod update;
 pub mod voice;
 #[cfg_attr(windows, path = "../windows/sources/volume.rs")]
@@ -90,6 +92,9 @@ pub enum Event {
     Volume,
     /// A Bluetooth device came or went, or told its battery level.
     Device(bluetooth::Device),
+    /// The batteries read over USB changed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Batteries,
     /// The next picture of a device that moves on its card.
     Frame(crate::views::device::Frame),
     /// The system's number for the power mode now in effect.
