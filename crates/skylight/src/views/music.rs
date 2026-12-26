@@ -523,6 +523,17 @@ impl Music {
         &self.track
     }
 
+    /// Same readable colour used for the song title in the closed bar.
+    pub fn title_ink(&self) -> (f32, f32, f32) {
+        if crate::theme::art_matched() {
+            let rgb = self.track.art.as_ref().map_or(crate::theme::line(), |art| art.accent);
+            let light = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
+            if light > 0.58 { (0.055, 0.06, 0.07) } else { (0.97, 0.98, 1.0) }
+        } else {
+            crate::theme::ink()
+        }
+    }
+
     /// Seek-thumb position in the expanded view, for the selected pet.
     pub fn pet_seek_position(&self) -> Option<(f32, f32)> {
         (self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics)).then(|| {
@@ -944,13 +955,7 @@ impl Music {
         let w = header_size(self.col.width).0 - button;
         self.header.redraw(ui, |c| {
             let t = &self.track;
-            let ink = if crate::theme::art_matched() {
-                let rgb = t.art.as_ref().map_or(crate::theme::line(), |art| art.accent);
-                let light = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
-                if light > 0.58 { (0.055, 0.06, 0.07) } else { (0.97, 0.98, 1.0) }
-            } else {
-                crate::theme::ink()
-            };
+            let ink = self.title_ink();
             c.text.draw(c.dc, &t.title, style(17.0, 620.0, Align::Left), (0.0, 0.0, w, 25.0), &c.color(ink, 1.0)?)?;
             c.text.draw(c.dc, &t.artist, style(15.0, 450.0, Align::Left), (0.0, 25.0, w, 22.0), &c.color(ink, 0.62)?)
         })

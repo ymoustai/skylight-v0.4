@@ -58,8 +58,6 @@ pub struct Shape {
     paint: Option<Paint>,
     /// Children here are clipped to the outline.
     pub content: ContainerVisual,
-    /// The same for what stays put when the views slide.
-    pub lodge: ContainerVisual,
     /// Pill-sized box that stays centred on the shape as it slides.
     pub pinned: ContainerVisual,
     /// How far the content sits below its usual place, and to the side of it.
@@ -204,7 +202,7 @@ impl Shape {
         pinned.SetSize(ui.v2((PILL, PILL)))?;
         content.Children()?.InsertAtTop(&pinned)?;
         let me = Self {
-            size: to, place, body, root, skin, frame, front, outside, overlay, hold, corner: Corner::Round, paint: None, content, lodge, pinned,
+            size: to, place, body, root, skin, frame, front, outside, overlay, hold, corner: Corner::Round, paint: None, content, pinned,
             low: 0.0, aside: 0.0, corners: (42.0, 42.0), camera: None, sealed: false, rest: size, center,
             #[cfg(windows)]
             polished: None,

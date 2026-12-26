@@ -77,6 +77,10 @@ impl Act {
             Animal::Penguin => &[Self::Snow, Self::Slide],
             Animal::Bear => &[Self::Honey, Self::Hive],
             Animal::Otter => &[Self::Juggle, Self::Bubbles],
+            // Clove shares the pet's activity scheduler and gets two playful
+            // idle sequences while keeping their distinct portrait and poses.
+            Animal::Clove => &[Self::Butterfly, Self::Star],
+            Animal::Agent(_) => &[Self::Butterfly, Self::Star],
         }
     }
 

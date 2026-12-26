@@ -28,7 +28,7 @@ pub enum Part {
     Picture(u64),
     Date(String),
     Time(String),
-    Battery { level: u8, plugged: bool },
+    Battery { level: u8, plugged: bool, ink: (f32, f32, f32) },
     Tasks(usize),
 }
 
@@ -164,11 +164,11 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
             Some((pixels, side)) => ui.gpu.rounded(c.dc, pixels, *side, (x + PICTURE / 2.0, middle), PICTURE, 5.0),
             None => Ok(()),
         },
-        Part::Battery { level, plugged } => {
+        Part::Battery { level, plugged, ink } => {
             let tint = match (plugged, level) {
                 (true, _) => GREEN,
                 (false, 0..=20) => RED,
-                _ => crate::theme::ink(),
+                _ => *ink,
             };
             let top = middle - CELL.1 / 2.0;
             // The case, its tip, and how full it is.
@@ -176,7 +176,13 @@ fn draw(ui: &Ui, c: &Canvas, part: &Part, picture: &Option<(Vec<u8>, u32)>, (x, 
             c.card((x + CELL.0 - 2.0, middle - 2.5, 2.0, 5.0), 1.0, &c.white(0.4)?);
             let full = (CELL.0 - 7.0) * f32::from((*level).min(100)) / 100.0;
             c.card((x + 2.0, top + 2.0, full.max(2.0), CELL.1 - 4.0), 1.8, &c.color(tint, 1.0)?);
-            write(&format!("{level}%"), TEXT, x + CELL.0 + 6.0, wide - CELL.0 - 2.0)
+            c.text.draw(
+                c.dc,
+                &format!("{level}%"),
+                TEXT,
+                (x + CELL.0 + 6.0, 0.0, wide - CELL.0 - 2.0, PILL),
+                &c.color(tint, 0.95)?,
+            )
         }
         Part::Tasks(left) => {
             tinted(c, &icons::CHECK, (x + TICK / 2.0, middle), TICK, GREEN, 1.0)?;

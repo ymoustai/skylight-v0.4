@@ -44,6 +44,18 @@ fn habit(animal: Animal) -> Vec<Step> {
             add(10, Pose { eye: Eye::Tight, ..CALM });
             add(26, Pose { eye: Eye::Shiny, tall: 1, ..CALM });
         }
+        // Clove tosses a puff of pocket smoke, then gives a little shoulder
+        // shimmy. The same pose is assembled from the shared animation parts.
+        Animal::Clove | Animal::Agent(_) => {
+            for i in 0i32..6 {
+                let side: i32 = [0, 1, 0, -1, 0, 1][i as usize];
+                p.add(12, Pose { look: side.signum(), lean: side, dx: side, left: if i % 2 == 0 { Paw::Up } else { Paw::Out }, right: Paw::Down, eye: Eye::Shiny, mouth: Mouth::Small, ..HAPPY }, vec![Air::Smoke(i)]);
+            }
+            p.add(18, Pose { left: Paw::Wave, right: Paw::Up, eye: Eye::Shiny, mouth: Mouth::Smile, ..HAPPY }, vec![Air::Smoke(2)]);
+            for i in 0..4 {
+                p.add(13, Pose { lean: [1, 0, -1, 0][i], dx: [1, 0, -1, 0][i], eye: Eye::Half, ..CALM }, vec![]);
+            }
+        }
         // It washes behind its ears.
         Animal::Cat => {
             for left in [Paw::Cheek, Paw::Up, Paw::Cheek, Paw::Up, Paw::Cheek, Paw::Cheek] {
@@ -178,7 +190,7 @@ pub fn glad(animal: Animal) -> Vec<Step> {
             // It opens its wings.
             Animal::Owl => Pose { wings: [1, 2, 3, 2][i as usize % 4], up: [1, 1, 0, 0][i as usize % 4], face: [0, 1, 2, 1, 0, -1, -2, -1][i as usize / 2 % 8], ..glad },
             // It rubs its head on you, and purrs.
-            Animal::Cat => {
+            Animal::Cat | Animal::Clove | Animal::Agent(_) => {
                 let rub = [0, 1, 2, 2, 1, 0, -1, -2, -2, -1][i as usize / 2 % 10];
                 Pose { dx: rub, lean: rub.signum(), dy: 1, wag: rub.signum(), mouth: Mouth::Smile, ..glad }
             }
@@ -271,7 +283,7 @@ pub fn asleep(animal: Animal) -> Vec<Step> {
             sleeps(&mut p, sits, (16, 5), &[put(&pets::MOON, 0, 0)]);
         }
         // In a box, as it is there.
-        Animal::Cat => {
+        Animal::Cat | Animal::Clove | Animal::Agent(_) => {
             slides(&mut p, Pose { eye: Eye::Shiny, look: -1, ..tired }, &pets::BOX, 0, &[17, 16, 15, 14, 13]);
             p.add(20, Pose { eye: Eye::Half, tall: -1, ..tired }, vec![put(&pets::BOX, 0, 13)]);
             sleeps(&mut p, Pose { tall: -1, ..shut }, (15, 5), &[put(&pets::BOX, 0, 13)]);
@@ -359,7 +371,7 @@ pub fn dance(animal: Animal) -> Vec<Step> {
             // Its head goes from side to side, and its wings follow.
             Animal::Owl => Pose { face: [0, 1, 3, 1][n % 4] * side, wings: 2 + odd as usize, foot: sway, tall: odd - 1, ..glad },
             // It beckons with one paw, then with the other.
-            Animal::Cat => {
+            Animal::Cat | Animal::Clove | Animal::Agent(_) => {
                 let paw = if odd == 0 { Paw::Up } else { Paw::Cheek };
                 let (left, right) = if side < 0 { (paw, Paw::Down) } else { (Paw::Down, paw) };
                 Pose { left, right, dx: side, lean: side, wag: -side, dy: odd, ..glad }
@@ -419,7 +431,7 @@ pub fn cheer(animal: Animal) -> Vec<Step> {
             // It takes off.
             Animal::Owl => Pose { up: [0, 1, 2, 3, 4, 3, 2, 1][n / 2 % 8], wings: [1, 2, 3, 2][n % 4], ..glad },
             // It spins as it jumps.
-            Animal::Cat => Pose { up, tall: down, turned: [0, 0, 1, 0, -1, 0][n % 6], wag: odd * 2 - 1, ..arms },
+            Animal::Cat | Animal::Clove | Animal::Agent(_) => Pose { up, tall: down, turned: [0, 0, 1, 0, -1, 0][n % 6], wag: odd * 2 - 1, ..arms },
             // It has got a bone for that.
             Animal::Dog => {
                 air.push(Air::Held(&pets::BONE, 5, 13 - up - down));
@@ -525,7 +537,7 @@ pub fn sulk(animal: Animal) -> Vec<Step> {
             }
         }
         // Into the box, where nobody can find it.
-        Animal::Cat => {
+        Animal::Cat | Animal::Clove | Animal::Agent(_) => {
             p.add(20, hurt, vec![]);
             for y in [17, 15, 13] {
                 p.add(10, Pose { tall: -1, ..hurt }, vec![put(&pets::BOX, 0, y)]);
@@ -657,7 +669,7 @@ pub fn brings(animal: Animal, step: i32) -> (Pose, Vec<Air>) {
         Animal::Fox => (Pose { dx: sway, lean: sway, ..glad }, Some((&pets::FLOWER, 5, 12 - odd))),
         // By air mail.
         Animal::Owl => (Pose { wings: [1, 2, 3, 2][step as usize % 4], up: odd, ..glad }, Some((&pets::LETTER, 6, 13 - odd))),
-        Animal::Cat => (Pose { dx: sway, lean: sway, wag: sway, mouth: Mouth::Smile, ..glad }, Some((&pets::FISH, 3, 12))),
+        Animal::Cat | Animal::Clove | Animal::Agent(_) => (Pose { dx: sway, lean: sway, wag: sway, mouth: Mouth::Smile, ..glad }, Some((&pets::FISH, 3, 12))),
         Animal::Dog => {
             let up = [0, 1, 2, 1][step as usize % 4];
             (Pose { up, mouth: Mouth::None, eye: Eye::Shiny, left: Paw::Down, right: Paw::Down, ..glad }, Some((&pets::BONE, 5, 12 - up)))

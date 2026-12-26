@@ -244,7 +244,6 @@ pub struct Pet {
     /// Where it is on its way, and since when.
     path: Vec<(i32, u32)>,
     since: Instant,
-    foreground: bool,
 }
 
 impl Pet {
@@ -253,25 +252,18 @@ impl Pet {
         let own = Reel::new(ui, (COLUMNS, ROWS), dot(ui.scale), &root)?;
         let thing = Reel::new(ui, (Thing::SIZE, Thing::SIZE), dot(ui.scale), &root)?;
         root.SetOpacity(0.0)?;
-        main.lodge.Children()?.InsertAtTop(&root)?;
-        Ok(Self { animal, root, own, thing, now: None, at: None, reach: 0, path: vec![], since: Instant::now(), foreground: false })
+        // Keep the companion outside the clipped bar layer so its feet and
+        // outline stay visible against the island edge.
+        main.overlay.Children()?.InsertAtBottom(&root)?;
+        Ok(Self { animal, root, own, thing, now: None, at: None, reach: 0, path: vec![], since: Instant::now() })
     }
 
     pub fn remove(&self, main: &Shape) -> Result<()> {
-        if self.foreground { main.overlay.Children()?.Remove(&self.root) }
-        else { main.lodge.Children()?.Remove(&self.root) }
+        main.overlay.Children()?.Remove(&self.root)
     }
 
-    pub fn foreground(&mut self, main: &Shape, on: bool) -> Result<()> {
-        if self.foreground == on { return Ok(()) }
-        if on {
-            main.lodge.Children()?.Remove(&self.root)?;
-            main.overlay.Children()?.InsertAtTop(&self.root)?;
-        } else {
-            main.overlay.Children()?.Remove(&self.root)?;
-            main.lodge.Children()?.InsertAtTop(&self.root)?;
-        }
-        self.foreground = on;
+    pub fn foreground(&mut self, _main: &Shape, _on: bool) -> Result<()> {
+        // It stays above the clipped bar, but below overlay controls and lyrics.
         Ok(())
     }
 

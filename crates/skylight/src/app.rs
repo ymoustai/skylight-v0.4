@@ -663,7 +663,8 @@ impl App {
             parts.push(Part::Time(crate::views::time()));
         }
         if let Some((level, plugged)) = self.battery.filter(|_| c.bar_battery) {
-            parts.push(Part::Battery { level, plugged });
+            let ink = self.views.music.as_ref().map_or_else(crate::theme::ink, Music::title_ink);
+            parts.push(Part::Battery { level, plugged, ink });
         }
         let todo = self.views.todo.as_ref().filter(|_| c.bar_tasks && c.todo_card);
         if let Some(left) = todo.map(Todo::left).filter(|left| *left > 0) {
