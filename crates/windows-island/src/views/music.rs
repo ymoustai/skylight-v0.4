@@ -70,7 +70,21 @@ const MAX_ROWS: usize = 5;
 const SOUND_ROW: f32 = 46.0;
 
 fn player_color() -> (f32, f32, f32) {
-    if crate::theme::art_matched() { crate::theme::line() } else { crate::theme::ink() }
+    if crate::theme::art_matched() { crate::theme::readable(crate::theme::line()) } else { crate::theme::ink() }
+}
+
+/// A cover as a backdrop: washed out if it is light and dimmed if it is dark,
+/// so that writing stands out on it. True means it is light.
+pub fn wash(pixels: &[u8]) -> (Vec<u8>, bool) {
+    let sum: u64 = pixels.chunks_exact(4).map(|p| (722 * p[0] as u64 + 7152 * p[1] as u64 + 2126 * p[2] as u64) / 10_000).sum();
+    let light = sum / (pixels.len() as u64 / 4).max(1) > 140;
+    let mut out = pixels.to_vec();
+    for p in out.chunks_exact_mut(4) {
+        for v in &mut p[..3] {
+            *v = if light { *v + ((255 - *v) as u16 * 45 / 100) as u8 } else { (*v as u16 * 60 / 100) as u8 };
+        }
+    }
+    (out, light)
 }
 
 // What follows depends on `w`, the width of the open card.
@@ -142,7 +156,7 @@ const HEAD: f32 = 20.0;
 /// Side of the layers the like animations play on, and their red.
 const FX: f32 = 72.0;
 const RED: (f32, f32, f32) = (1.0, 0.2, 0.32);
-const BATTERY_H: f32 = 22.0;
+const BATTERY_H: f32 = 26.0;
 
 /// A line of the device list.
 #[derive(Clone, Copy)]
@@ -212,6 +226,7 @@ pub struct Music {
     backdrop: Layer,
     backdrop_art: Option<Arc<Art>>,
     immersive: bool,
+    backdrop_light: bool,
     art_blur: f32,
     bars: Bars,
     header: Layer,
@@ -296,6 +311,7 @@ impl Music {
             backdrop: ui.layer((W, 320.0), |_| Ok(()))?,
             backdrop_art: None,
             immersive: false,
+            backdrop_light: false,
             art_blur: art_blur.min(64) as f32,
             bars: Bars::new(ui)?,
             header: ui.layer(header_size(W), |_| Ok(()))?,
@@ -523,24 +539,24 @@ impl Music {
         &self.track
     }
 
-    /// Same readable colour used for the song title in the closed bar.
+    /// The colour of the song title, which dark or light backdrops turn round.
     pub fn title_ink(&self) -> (f32, f32, f32) {
-        if crate::theme::art_matched() {
-            let rgb = self.track.art.as_ref().map_or(crate::theme::line(), |art| art.accent);
-            let light = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
-            if light > 0.58 { (0.055, 0.06, 0.07) } else { (0.97, 0.98, 1.0) }
-        } else {
-            crate::theme::ink()
-        }
+        crate::theme::ink()
     }
 
-    /// Seek-thumb position in the expanded view, for the selected pet.
+    /// While the cover fills the card: whether it is light.
+    pub fn immersive_light(&self) -> Option<bool> {
+        (self.immersive && self.form == Form::Expanded && self.backdrop_art.is_some()).then_some(self.backdrop_light)
+    }
+
+    /// Where the seek thumb is in the expanded view, and the top of its track,
+    /// which is the floor the pet stands on.
     pub fn pet_seek_position(&self) -> Option<(f32, f32)> {
         (self.form == Form::Expanded && matches!(self.page, Page::Controls | Page::Lyrics)).then(|| {
             let progress = if self.track.length > 0.0 { (self.track.position() / self.track.length).clamp(0.0, 1.0) as f32 } else { 0.0 };
             // Slider root offsets are its top edge, so centre the pet on the
             // six-pixel seek track itself, clear of the volume row below.
-            (self.col.from + SEEK_X + progress * seek_size(self.col.width).0, TIME_Y + self.low())
+            (self.col.from + SEEK_X + progress * seek_size(self.col.width).0, TIME_Y - 3.0 + self.low())
         })
     }
 
@@ -899,8 +915,8 @@ impl Music {
         }
         let (x, y) = (self.col.from + self.heart_at() - FX / 2.0, QUOTE_Y - FX / 2.0);
         for (half, way) in self.halves.iter().zip([-1.0f32, 1.0]) {
-            half.visual.SetOffset(ui.v3((x, y)))?;
-            let at = half.visual.Offset()?;
+            let at = ui.v3((x, y));
+            half.visual.SetOffset(at)?;
             let on: CompositionObject = half.visual.cast()?;
             let s = ui.scale;
             keys(ui, &on, "Offset.X", &[(0.0, at.x), (0.3, at.x), (0.55, at.x + way * 4.0 * s), (1.0, at.x + way * 11.0 * s)], 1000)?;
@@ -921,12 +937,47 @@ impl Music {
         LYRICS_Y + if self.has_lyrics() { LYRICS_H + 8.0 } else { 4.0 }
     }
 
+    /// The devices and their charge: red under 20%, a green percentage while
+    /// charging, and otherwise the colour of the song title.
     fn draw_battery(&self, ui: &Ui) -> Result<()> {
-        let text = hid::line();
+        let ink = self.title_ink();
+        let (red, green) = if crate::theme::on_paper() {
+            ((0.76, 0.02, 0.08), (0.02, 0.45, 0.16))
+        } else {
+            ((1.0, 0.36, 0.38), (0.30, 0.93, 0.45))
+        };
+        // Each run of writing, its colour and the space before it.
+        let mut runs = vec![];
+        for (i, l) in hid::levels().into_iter().enumerate() {
+            let low = l.percent < 20 && !l.charging;
+            if i > 0 {
+                runs.push(("\u{b7}".to_string(), ink, 8.0));
+            }
+            runs.push((l.name.to_string(), if low { red } else { ink }, if i > 0 { 8.0 } else { 0.0 }));
+            let level = if l.charging { green } else if low { red } else { ink };
+            runs.push((format!("{}%", l.percent), level, 5.0));
+            if l.charging {
+                runs.push(("\u{26a1}".to_string(), green, 2.0));
+            }
+        }
         let w = self.col.width - PAD * 2.0;
+        let mut face = style(14.5, 700.0, Align::Left);
+        let mut wide = vec![];
+        for (text, _, gap) in &runs {
+            wide.push(ui.text.width(text, face)?.ceil() + 1.0 + gap);
+        }
+        let shrink = (w / wide.iter().sum::<f32>().max(1.0)).min(1.0);
+        face.size *= shrink;
+        let start = PAD + (w - wide.iter().sum::<f32>() * shrink) / 2.0;
         self.battery.redraw(ui, |c| {
-            let small = style(12.0, 550.0, Align::Center);
-            c.text.draw(c.dc, &text, c.text.fit(&text, small, w)?, (PAD, 0.0, w, 18.0), &c.white(0.55)?)
+            let mut x = start;
+            for ((text, color, gap), wide) in runs.iter().zip(&wide) {
+                x += gap * shrink;
+                let room = (wide - gap) * shrink + 1.0;
+                c.text.draw(c.dc, text, face, (x, 0.0, room, 22.0), &c.color(*color, 1.0)?)?;
+                x += (wide - gap) * shrink;
+            }
+            Ok(())
         })
     }
 
@@ -991,7 +1042,9 @@ impl Music {
         if changed {
             self.backdrop_art = self.track.art.clone();
             if let Some(art) = art {
-                self.backdrop.image(ui, &art.pixels, art.side, self.art_blur)?;
+                let (pixels, light) = wash(&art.pixels);
+                self.backdrop_light = light;
+                self.backdrop.image(ui, &pixels, art.side, self.art_blur)?;
             }
         }
         self.bars.tint(ui, crate::theme::accent(art.map_or((1.0, 1.0, 1.0), |a| a.accent)))?;
@@ -1225,6 +1278,7 @@ impl Activity for Music {
     fn repaint(&mut self, ui: &Ui) -> Result<()> {
         self.colors_changed(ui)?;
         self.draw_song(ui)?;
+        self.draw_battery(ui)?;
         self.draw_quote(ui)?;
         self.draw_heart(ui)?;
         self.draw_lyrics(ui)?;

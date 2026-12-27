@@ -1,7 +1,7 @@
-diff --git a/crates/skylight/src/app.rs b/crates/skylight/src/app.rs
+diff --git a/crates/windows-island/src/app.rs b/crates/windows-island/src/app.rs
 index 10e2893..a8adef0 100644
---- a/crates/skylight/src/app.rs
-+++ b/crates/skylight/src/app.rs
+--- a/crates/windows-island/src/app.rs
++++ b/crates/windows-island/src/app.rs
 @@ -1991,7 +1991,7 @@ impl App {
          match &mut self.views.music {
              Some(m) => m.update(&self.ui, track)?,
@@ -11,10 +11,10 @@ index 10e2893..a8adef0 100644
                  self.views.music = Some(m);
                  self.shown = None;
              }
-diff --git a/crates/skylight/src/config.rs b/crates/skylight/src/config.rs
+diff --git a/crates/windows-island/src/config.rs b/crates/windows-island/src/config.rs
 index e24701d..6ad7900 100644
---- a/crates/skylight/src/config.rs
-+++ b/crates/skylight/src/config.rs
+--- a/crates/windows-island/src/config.rs
++++ b/crates/windows-island/src/config.rs
 @@ -173,6 +173,8 @@ pub struct Config {
      pub private: bool,
      /// The island takes its colours and backdrop from the cover of the song.
@@ -75,10 +75,10 @@ index e24701d..6ad7900 100644
              updates: false,
              calls: false,
              numbers: false,
-diff --git a/crates/skylight/src/options.rs b/crates/skylight/src/options.rs
+diff --git a/crates/windows-island/src/options.rs b/crates/windows-island/src/options.rs
 index 757ea72..17d07ef 100644
---- a/crates/skylight/src/options.rs
-+++ b/crates/skylight/src/options.rs
+--- a/crates/windows-island/src/options.rs
++++ b/crates/windows-island/src/options.rs
 @@ -348,6 +348,7 @@ impl App {
          match page {
              Page::Look => {
@@ -116,10 +116,10 @@ index 757ea72..17d07ef 100644
      }
  }
  
-diff --git a/crates/skylight/src/ui.rs b/crates/skylight/src/ui.rs
+diff --git a/crates/windows-island/src/ui.rs b/crates/windows-island/src/ui.rs
 index 10869df..cc113bb 100644
---- a/crates/skylight/src/ui.rs
-+++ b/crates/skylight/src/ui.rs
+--- a/crates/windows-island/src/ui.rs
++++ b/crates/windows-island/src/ui.rs
 @@ -197,6 +197,19 @@ impl Layer {
          self.redraw_from(ui, (0.0, 0.0), draw)
      }
@@ -140,10 +140,10 @@ index 10869df..cc113bb 100644
      /// Shows the part of a larger drawing that starts at `from`.
      pub fn redraw_from(&self, ui: &Ui, from: (f32, f32), draw: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
          let surface = ui.gpu.part(from, self.size, ui.scale, |dc| {
-diff --git a/crates/skylight/src/views/menu.rs b/crates/skylight/src/views/menu.rs
+diff --git a/crates/windows-island/src/views/menu.rs b/crates/windows-island/src/views/menu.rs
 index 6b89dfc..8eb2a00 100644
---- a/crates/skylight/src/views/menu.rs
-+++ b/crates/skylight/src/views/menu.rs
+--- a/crates/windows-island/src/views/menu.rs
++++ b/crates/windows-island/src/views/menu.rs
 @@ -65,6 +65,7 @@ pub enum CustomFlag {
  pub enum Slide {
      Cover,
@@ -152,10 +152,10 @@ index 6b89dfc..8eb2a00 100644
      Vivid,
      Edge,
      Shine,
-diff --git a/crates/skylight/src/views/music.rs b/crates/skylight/src/views/music.rs
+diff --git a/crates/windows-island/src/views/music.rs b/crates/windows-island/src/views/music.rs
 index 3a117c4..74495ce 100644
---- a/crates/skylight/src/views/music.rs
-+++ b/crates/skylight/src/views/music.rs
+--- a/crates/windows-island/src/views/music.rs
++++ b/crates/windows-island/src/views/music.rs
 @@ -187,6 +187,10 @@ pub struct Music {
      faces: Faces,
      grab: Option<(Grab, f32)>,
@@ -187,7 +187,7 @@ index 3a117c4..74495ce 100644
          let put = main.content.Children()?;
 +        put.InsertAtBottom(&me.backdrop.visual)?;
 +        me.backdrop.visual.SetOpacity(0.0)?;
-         for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip] {
+         for layer in [&me.header, &me.time, &me.loud_icons, &me.lyrics, &me.quote, &me.heart, &me.list, &me.strip, &me.shuffle, &me.repeat] {
              put.InsertAtTop(&layer.visual)?;
          }
 @@ -416,6 +425,15 @@ impl Music {

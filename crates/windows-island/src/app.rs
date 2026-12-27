@@ -254,6 +254,8 @@ pub struct App {
     dressed: bool,
     /// The cover of the song that is on, for the look that matches it.
     cover_art: Option<std::sync::Arc<media::Art>>,
+    /// While a cover fills the card: whether it is light.
+    immersive_light: Option<bool>,
     battery: Option<(u8, bool)>,
     /// Line between the two sides of a card, and how long it was drawn.
     seam: Layer,
@@ -551,6 +553,7 @@ impl App {
             extras_right,
             dressed: false,
             cover_art: None,
+            immersive_light: None,
             battery: None,
             events: sources::connect(host.waker(&windows)),
             player: media::start((60.0 * windows.scale) as u32, (26.0 * windows.scale) as u32, config.favourite.clone()),
@@ -1093,6 +1096,7 @@ impl App {
         self.polish(false)?;
 
         self.follow_music();
+        self.follow_backdrop()?;
 
         let from = left(wide) + shift;
         let bar = match view {
@@ -1108,7 +1112,7 @@ impl App {
                 pet.foreground(&self.main, expanded_music)?;
                 if expanded_music {
                     if let Some((x, y)) = self.views.music.as_ref().and_then(Music::pet_seek_position) {
-                        pet.place(&self.ui, x, y - PILL / 2.0, 0)?;
+                        pet.place(&self.ui, x, pet::standing(y, self.ui.scale), 0)?;
                         self.perch = Some((x - pet::ROOM / 2.0, x + pet::ROOM / 2.0));
                     }
                 } else {
@@ -1253,6 +1257,17 @@ impl App {
     }
 
     /// Runs the clock and the audio meter only while they are visible.
+    /// Turns the writing dark or light when a cover comes to fill the card, or
+    /// leaves it.
+    fn follow_backdrop(&mut self) -> Result<()> {
+        let light = self.views.music.as_ref().and_then(Music::immersive_light);
+        if light != self.immersive_light {
+            self.immersive_light = light;
+            self.dress()?;
+        }
+        Ok(())
+    }
+
     fn follow_music(&self) {
         let music = self.views.music.as_ref();
         let heard = music.filter(|m| !self.unseen() && m.wants_levels());
@@ -2093,6 +2108,9 @@ impl App {
         let (x, y) = (x - from, y - self.below());
         let view = self.views.get(kind);
         let used = view.map_or(Ok(false), |a| a.pointer(&self.ui, what, x, y))?;
+        if used {
+            self.follow_backdrop()?;
+        }
         if what != Pointer::Up {
             if let Some(bead) = self.views.get(kind).and_then(|a| a.bead()) {
                 bead.follow(&self.ui, (from + x, y))?;

@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 notify = "8"
-skylight-model = { path = "../skylight-model" }
+skylight-model = { path = "../windows-island-model" }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
@@ -96,15 +96,15 @@ windows-core = "0.101"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Stands in for `windows` on a Mac.
-skylight-mac = { path = "../skylight-mac" }
+skylight-mac = { path = "../windows-island-mac" }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSGeometry", "objc2-core-foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The part of the Windows drawing API the views use, done in software.
-skylight-compose = { path = "../skylight-compose" }
-skylight-hook = { path = "../skylight-hook" }
+skylight-compose = { path = "../windows-island-compose" }
+skylight-hook = { path = "../windows-island-hook" }
 tiny-skia = "0.11"
 rustybuzz = "0.20"
 ttf-parser = "0.25"

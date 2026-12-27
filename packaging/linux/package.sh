@@ -18,8 +18,8 @@ for f in skylight skylight-hook sky; do
     ! grep -qF "$HOME/" "$built" || { echo "$f still contains $HOME" >&2; exit 1; }
     cp "$built" "$work/$name/"
 done
-cp packaging/linux/install.sh packaging/linux/uninstall.sh crates/skylight/assets/logo.svg \
-    README.md LICENSE crates/skylight/assets/ui-font-license.txt crates/skylight/assets/khmer-font-license.txt "$work/$name/"
+cp packaging/linux/install.sh packaging/linux/uninstall.sh crates/windows-island/assets/logo.svg \
+    README.md LICENSE crates/windows-island/assets/ui-font-license.txt crates/windows-island/assets/khmer-font-license.txt "$work/$name/"
 cp -r packaging/linux/extension "$work/$name/"
 tar -czf "dist/$name.tar.gz" --owner=0 --group=0 -C "$work" "$name"
 echo "Packed $root/dist/$name.tar.gz"

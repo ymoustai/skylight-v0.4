@@ -298,8 +298,10 @@ mod tests {
 
     #[test]
     fn no_two_animals_play_the_same() {
-        let all: Vec<Act> = Animal::ALL.into_iter().flat_map(Act::of).copied().collect();
         assert!(Animal::ALL.into_iter().all(|a| Act::of(a).len() == 2));
+        // The agents share two games; each has an idle show of its own instead.
+        let own = Animal::ALL.into_iter().filter(|a| !matches!(a, Animal::Clove | Animal::Agent(_)));
+        let all: Vec<Act> = own.flat_map(Act::of).copied().collect();
         assert!((0..all.len()).all(|i| !all[..i].contains(&all[i])));
     }
 

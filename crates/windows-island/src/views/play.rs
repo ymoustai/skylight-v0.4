@@ -143,6 +143,15 @@ pub fn play(animal: Animal, act: Act, from: i32, reach: i32) -> Vec<Step> {
     };
     game(&mut p, animal);
     p.go(0, false, |_| None);
+    // These games were timed for other bodies. If an agent takes longer, its
+    // longest pauses make it up, leaving time to sit at the end.
+    if matches!(animal, Animal::Clove | Animal::Agent(_)) {
+        let limit = act.lasts().as_millis() as u32 / 10 - 52;
+        while p.steps.iter().map(|s| s.0).sum::<u32>() > limit {
+            let Some(longest) = p.steps.iter_mut().max_by_key(|s| s.0) else { break };
+            longest.0 -= 1;
+        }
+    }
     // Then it sits for as long as is left.
     let rest = (act.lasts().as_millis() as u32 / 10).saturating_sub(p.steps.iter().map(|s| s.0).sum());
     for (time, eye) in [(rest / 2, Eye::Open), (8, Eye::Half), (10, Eye::Shut), (8, Eye::Half)] {

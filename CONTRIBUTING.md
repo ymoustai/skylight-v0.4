@@ -20,10 +20,10 @@ settings files of tools already connected.
 
 | Folder | For |
 |---|---|
-| `crates/skylight` | The island |
-| `crates/skylight-hook` | `skylight-hook`, which AI tools call, and the `sky` command |
-| `crates/skylight-compose` | Linux only: stands in for the part of the Windows compositor the views use |
-| `crates/skylight-mac` | macOS only: the same part, and the other Windows calls the island makes, on Core Animation and AppKit |
+| `crates/windows-island` | The island |
+| `crates/windows-island-hook` | `skylight-hook`, which AI tools call, and the `sky` command |
+| `crates/windows-island-compose` | Linux only: stands in for the part of the Windows compositor the views use |
+| `crates/windows-island-mac` | macOS only: the same part, and the other Windows calls the island makes, on Core Animation and AppKit |
 | `packaging` | Installing, removing, and packing a release |
 | `scripts/measure.ps1` | Memory and CPU use of the release build, on Windows |
 
@@ -31,7 +31,7 @@ Shared code sits directly in `src`. What differs between the systems is in `src/
 `src/linux` and `src/mac`, with the same file names in each. If you change what one of them offers
 to the shared code, change the others too.
 
-A Mac has no `windows` crate, so `crates/skylight-mac` offers the calls the island makes. That lets
+A Mac has no `windows` crate, so `crates/windows-island-mac` offers the calls the island makes. That lets
 the Mac build use some Windows files as they are: the window, timer and input handling, the icons
 and `Canvas`. A change to those has to work on both.
 
@@ -49,8 +49,8 @@ reformat other lines.
 
 ## Voice chat
 
-The voice chat connection uses an app id registered for Skylight (`APP` in
-`crates/skylight/src/sources/voice.rs`). It is not a secret. If you publish your own version under
+The voice chat connection uses an app id registered for Windows Island (`APP` in
+`crates/windows-island/src/sources/voice.rs`). It is not a secret. If you publish your own version under
 another name, register your own.
 
 ## Licence

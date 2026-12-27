@@ -208,6 +208,19 @@ pub fn in_the_dark<T>(draw: impl FnOnce() -> T) -> T {
     out
 }
 
+/// A colour of a cover, made dark enough for a light backdrop or light enough
+/// for a dark one, keeping its hue.
+pub fn readable((r, g, b): (f32, f32, f32)) -> (f32, f32, f32) {
+    let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if on_paper() {
+        let part = (0.22 / light.max(0.001)).min(1.0);
+        (r * part, g * part, b * part)
+    } else {
+        let white = ((0.7 - light) / (1.0 - light).max(0.001)).max(0.0);
+        (r + (1.0 - r) * white, g + (1.0 - g) * white, b + (1.0 - b) * white)
+    }
+}
+
 /// What text and icons are drawn with.
 pub fn ink() -> (f32, f32, f32) {
     if on_paper() { (0.17, 0.09, 0.11) } else { (1.0, 1.0, 1.0) }

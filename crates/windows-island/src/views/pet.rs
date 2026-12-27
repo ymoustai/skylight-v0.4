@@ -8,7 +8,7 @@ use super::nature::{asleep, awake, cheer, dance, glad, preview, sulk};
 use super::play::{play, Step};
 use super::PILL;
 use crate::island::pet::{Act, Mood};
-use crate::pets::{Animal, Drawing, Thing, COLUMNS, ROWS};
+use crate::pets::{Animal, Drawing, Thing, COLUMNS, GROUND, ROWS};
 use crate::shape::Shape;
 use crate::ui::{ms, Ui};
 use std::time::Instant;
@@ -35,6 +35,13 @@ pub fn perch((from, to): (f32, f32), room: f32) -> (f32, (f32, f32)) {
     }
     let middle = (from + to) / 2.0;
     (middle, (middle - ROOM / 2.0, middle + ROOM / 2.0))
+}
+
+/// What to hand `Pet::place` so that the soles of its feet rest on a floor at
+/// this height, such as the top of the progress bar.
+pub fn standing(floor: f32, scale: f32) -> f32 {
+    let dots = ROWS as f32 / 2.0 - (GROUND + 1) as f32;
+    floor - PILL / 2.0 + dot(scale) * dots / scale
 }
 
 /// With less room to each side than this it does not run about.
@@ -449,6 +456,15 @@ mod tests {
             // It stays while its step lasts, and the next takes over at once.
             assert!(keys.chunks(2).all(|k| k[0].1 == k[1].1), "{mood:?}");
             assert!(keys[1..keys.len() - 1].chunks(2).all(|k| k[1].0 - k[0].0 < SNAP * 1.1), "{mood:?}");
+        }
+    }
+
+    #[test]
+    fn its_feet_rest_on_the_floor_at_any_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let top = standing(101.0, scale) * scale + (PILL * scale - dot(scale) * ROWS as f32) / 2.0;
+            let soles = top + (GROUND + 1) as f32 * dot(scale);
+            assert!((soles - 101.0 * scale).abs() < 0.01, "{scale}: {soles}");
         }
     }
 

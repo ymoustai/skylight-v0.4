@@ -3,13 +3,15 @@
 //! and all share the same poses. A dot of a drawing is a whole number of pixels
 //! on the screen.
 
+mod agents;
+
 use crate::ui::Canvas;
 use windows::core::Result;
 
 pub const COLUMNS: usize = 20;
 pub const ROWS: usize = 18;
 /// Where they stand. Their outline is a row below that.
-const GROUND: i32 = 16;
+pub const GROUND: i32 = 16;
 /// Dots around a drawing that can still be drawn on, but are not seen.
 const AROUND: i32 = 4;
 
@@ -45,9 +47,9 @@ pub enum Animal {
     Penguin,
     Bear,
     Otter,
-    /// A chibi VALORANT agent, drawn in the same editable pixel-art system.
+    /// A chibi VALORANT agent.
     Clove,
-    /// One of the other VALORANT agents, sharing Clove's animated chibi rig.
+    /// One of the other VALORANT agents.
     Agent(Agent),
 }
 
@@ -71,44 +73,14 @@ impl Agent {
         }
     }
 
-    /// Hair, shadow, jacket and signature accent for this original chibi palette.
-    fn palette(self) -> (u32, u32, u32, u32) {
-        match self {
-            Self::Astra => (0x9b5bca, 0x58336f, 0x34285e, 0xe7b445),
-            Self::Breach => (0xe66b40, 0x843d35, 0x584239, 0xffc25e),
-            Self::Brimstone => (0xd37b42, 0x74452f, 0x536b48, 0xf2c46c),
-            Self::Chamber => (0xd9ad56, 0x755533, 0x404b6d, 0xffdf81),
-            Self::Cypher => (0xc5bdae, 0x6f675f, 0x8c755b, 0x64d9e9),
-            Self::Deadlock => (0xdacbb8, 0x746c72, 0x536987, 0x8ed4e7),
-            Self::Fade => (0x34333d, 0x171820, 0x41384f, 0xaaa1c8),
-            Self::Gekko => (0x82c749, 0x476b38, 0x5867a1, 0xffa1bd),
-            Self::Harbor => (0x384e72, 0x202b48, 0x356d79, 0xd2a75c),
-            Self::Hush => (0x24252c, 0x111217, 0x4d536f, 0x70d6ed),
-            Self::Iso => (0x282b39, 0x151720, 0x6b5aa1, 0x6fd9ec),
-            Self::Jett => (0xbfcfe4, 0x687e9b, 0x739fcd, 0xeff8ff),
-            Self::KayO => (0x7188a1, 0x3b4c62, 0x43596d, 0xe2a85a),
-            Self::Killjoy => (0xd7b52b, 0x7d6622, 0x4c8059, 0x7bd7de),
-            Self::Miks => (0x718dca, 0x3b4d7b, 0x48577d, 0xe283a9),
-            Self::Neon => (0x438fd4, 0x28517e, 0x394d80, 0xf5d64c),
-            Self::Omen => (0x7772ac, 0x403a6c, 0x37405f, 0x9d9de9),
-            Self::Phoenix => (0xd27a32, 0x794220, 0x394b62, 0xffd045),
-            Self::Raze => (0xd88632, 0x79451f, 0x576f3b, 0xefa0c1),
-            Self::Reyna => (0x6d47a3, 0x392653, 0x4c345f, 0xe49ad1),
-            Self::Sage => (0x22252c, 0x11141a, 0x4f877d, 0x9ae5d0),
-            Self::Skye => (0xb86848, 0x693d32, 0x477359, 0xc9d85f),
-            Self::Sova => (0xb39a7d, 0x655747, 0x4d6e83, 0x9fd5ee),
-            Self::Tejo => (0x4e3837, 0x292322, 0x56645a, 0xdba951),
-            Self::Veto => (0x444b56, 0x232932, 0x476d74, 0x77d6c7),
-            Self::Viper => (0x4e6b4e, 0x283d30, 0x3d594b, 0x97d98b),
-            Self::Vyse => (0xb8a2cf, 0x665778, 0x554b74, 0xec84bc),
-            Self::Waylay => (0x779bce, 0x405c8c, 0x4c6d9b, 0xf2d275),
-            Self::Yoru => (0x477bc1, 0x2a4778, 0x344d74, 0x69dbe2),
-        }
+    pub fn tint(self) -> (f32, f32, f32) {
+        let c = agents::tint(self);
+        (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0)
     }
 
-    pub fn tint(self) -> (f32, f32, f32) {
-        let c = self.palette().0;
-        (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0)
+    /// Its idle show: how long, how it holds itself, and what flies.
+    pub fn signature(self) -> Vec<(u32, Pose, Vec<Air>)> {
+        agents::signature(self)
     }
 }
 
@@ -159,7 +131,7 @@ impl Animal {
             Self::Bear => "Would do anything for honey",
             Self::Otter => "Goes nowhere without its shell",
             Self::Clove => "A cheeky immortal with a pocketful of smoke",
-            Self::Agent(_) => "VALORANT agent · animated chibi companion",
+            Self::Agent(agent) => agents::about(agent),
         }
     }
 
@@ -187,6 +159,22 @@ impl Animal {
         Self::ALL.into_iter().find(|a| a.name().eq_ignore_ascii_case(name))
     }
 
+    /// How an agent says hello when it has just been picked; none for the rest.
+    pub fn greeting(self, step: i32) -> Option<(Pose, Vec<Air>)> {
+        match self {
+            Self::Agent(agent) => Some(agents::greeting(agent, step)),
+            // A butterfly beside her, flapping.
+            Self::Clove => {
+                const WINGS: [Part; 2] = [&["a.a", ".w.", "a.a"], &[".a.", ".w.", ".a."]];
+                let odd = step % 2;
+                let paw = if odd == 0 { Paw::Wave } else { Paw::Up };
+                let pose = Pose { left: paw, right: Paw::Out, mouth: Mouth::Smile, ..HAPPY };
+                Some((pose, vec![Air::Prop(17, 5 - odd, WINGS[odd as usize], 0xf28ab8)]))
+            }
+            _ => None,
+        }
+    }
+
     /// How it looks when nothing happens.
     pub fn portrait(self) -> Drawing {
         self.draw(&CALM, &[])
@@ -195,6 +183,11 @@ impl Animal {
     /// The first column of it and the one after its last, near the ground, when
     /// it goes left, -1, or right, 1.
     pub fn span(self, way: i32) -> (i32, i32) {
+        // Agents walk and play by their bodies, which are built like the
+        // panda's. Hair, capes and fists may stick out further.
+        if matches!(self, Self::Clove | Self::Agent(_)) {
+            return Self::Panda.span(way);
+        }
         let drawing = self.draw(&Pose { turned: way, ..CALM }, &[]);
         let low = drawing.0.chunks(COLUMNS).skip(ROWS / 2);
         let all: Vec<i32> = low.flat_map(|row| (0..COLUMNS).filter(|x| row[*x].is_some())).map(|x| x as i32).collect();
@@ -213,17 +206,6 @@ impl Animal {
     }
 
     pub fn draw(self, pose: &Pose, air: &[Air]) -> Drawing {
-        if let Self::Agent(agent) = self {
-            let mut art = Self::Clove.draw(pose, air);
-            let (hair, shade, jacket, accent) = agent.palette();
-            for ink in &mut art.0 {
-                *ink = match *ink {
-                    Some(0xb678d1) => Some(hair), Some(0x70458f) => Some(shade),
-                    Some(0x303a67) => Some(jacket), Some(0xf28ab8) => Some(accent), _ => *ink,
-                };
-            }
-            return art;
-        }
         // The capybara is drawn going right. The others go left, so that their
         // tails are behind them.
         let way = if self == Self::Capybara { 1 } else { -1 };
@@ -660,8 +642,8 @@ pub enum Air {
     /// Place and which of them.
     Note(i32, i32, usize),
     Spark(i32, i32, usize),
-    /// A small curl of Clove's purple and teal smoke.
-    Smoke(i32),
+    /// An agent's own thing: its place, shape and colour.
+    Prop(i32, i32, Part, Ink),
     Sleep(i32, i32, usize),
     /// On the side where most room is, or the other one, that far from the top
     /// and from the edge, and its size.
@@ -709,11 +691,6 @@ impl Air {
         const HEARTS: [Part; 3] = [&["h"], &["h.h", "hhh", ".h."], &["hh.hh", "hwhhh", ".hhh.", "..h.."]];
         const NOTES: [Part; 2] = [&[".n.", ".nn", "nn."], &[".nn", ".n.", "nn."]];
         const SPARKS: [Part; 3] = [&["y"], &[".y.", "ywy", ".y."], &["y.y", "...", "y.y"]];
-        const SMOKE: [Part; 3] = [
-            &[".p.", "p.P", ".P."],
-            &[".pp.", "pPpp", "ppP.", ".P.."],
-            &["..p..", ".pPp.", "pPpPp", ".PpP.", "..P.."],
-        ];
         const SLEEP: [Part; 2] = [&["zzz", ".z.", "zzz"], &["zzzz", "..z.", ".z..", "zzzz"]];
         const PAPER: [Ink; 5] = [0xff8fb3, 0x6fb6ff, 0xffcf4a, 0x7ed68a, 0xc79bff];
         let eye = if side == Side::Long { (9, 14) } else { (if side == Side::Tail { 4 } else { 6 }, 13) };
@@ -723,12 +700,7 @@ impl Air {
                 let by = (n > 0) as i32;
                 g.fly((x - by, y - by), SPARKS[n], &[('y', 0xffc933), ('w', 0xfff6cf)]);
             }
-            Self::Smoke(n) => {
-                let part = SMOKE[n.rem_euclid(3) as usize];
-                let x = 1 + (n.rem_euclid(3) * 2);
-                let y = 5 - (n.rem_euclid(4));
-                g.fly((x, y), part, &[( 'p', 0xb678d1), ('P', 0x58d6ca)]);
-            }
+            Self::Prop(x, y, part, ink) => g.fly((x, y), part, &[('a', ink), ('w', WHITE), ('h', 0x5f8a4a), ('k', DARK)]),
             Self::Sleep(x, y, n) => g.fly((x, y), SLEEP[n], &[('z', 0x8bb8ff)]),
             Self::Heart(near, x, y, n) => {
                 let from = match (side, near) {
@@ -1064,6 +1036,8 @@ enum Nose {
     Beak,
     /// A bill, wider than a beak.
     Bill,
+    /// Behind a mask.
+    Hidden,
 }
 
 struct Tail {
@@ -1098,6 +1072,13 @@ struct Look {
     /// far below the top or else on the ground, and whether with an outline.
     back: [Part; 3],
     lying: &'static [(i32, Option<i32>, bool, Part)],
+    /// Long hair, hats and capes, behind the face.
+    behind: &'static [agents::Extra],
+    /// Glasses and the like, over the face.
+    front: &'static [agents::Extra],
+    eyes: agents::Eyes,
+    /// Pink on the cheeks while nothing makes it blush.
+    cheeks: bool,
 }
 
 const SHELL: Part = &[".ss.", "sSss", "ssSs"];
@@ -1116,6 +1097,7 @@ const FLAT: Part = &["cc", "ccc", "cc"];
 const PLAIN: Look = Look {
     inks: &[], face: [&["cccccccccccc"]; 8], body: [&["cwwwwwwc"], &["ccwwwwcc"]], ears: None, side: None, nose: Nose::Snout,
     tail: None, arm: ARMS, foot: 'd', lid: None, tuft: false, shell: false, comfort: None, back: BACK, lying: &[],
+    behind: &[], front: &[], eyes: agents::Eyes::Usual, cheeks: true,
 };
 
 const FULL: Part = &["cccccccccccc"];
@@ -1265,26 +1247,26 @@ fn look(animal: Animal) -> Option<Look> {
             lying: &[(13, Some(-2), true, SHELL)],
             ..PLAIN
         },
-        // Original chibi take on Clove: cropped lilac hair, pale face, a
-        // turquoise jacket and a small pink tie. It uses the shared pose system.
+        // Short pink-to-violet hair swept to one side, a butterfly clip,
+        // and a cropped teal jacket.
         Animal::Clove => Look {
             inks: &[
-                ('c', 0xb678d1), ('h', 0x70458f), ('s', 0xffd8ce), ('w', 0xfff2ee),
-                ('e', 0x58d6ca), ('j', 0x303a67), ('p', 0xf28ab8), ('d', 0x20233c),
+                ('h', 0xc77ad8), ('H', 0x7a4a9c), ('s', 0xffd8ce), ('e', 0x58d6ca), ('j', 0x2f7a78), ('J', 0x20233c),
+                ('p', 0xf28ab8), ('a', 0x2f7a78), ('d', 0x20233c), ('c', 0xc77ad8),
             ],
             face: [
-                & ["..cccccccc.."], & [".cchccccccccc."], & ["cchhcccccccccc"],
-                & ["cccssssssccc"], & ["ccsssssssscc"], & ["cseewssseesc"],
-                & ["cssssssssssc"], & [".csssspsssc."],
+                &["..hhhhhhh..."], &[".hhhhhhhhhh."], &["hhhhhhhhHHhh"], &["hhhhsssssHhh"],
+                &["hhhssssssshh"], &["Hhsssssssshh"], &["Hsssssssssh."], &[".ssssssssss."],
             ],
-            body: [&["jjjppjjj"], &["jejjjjej"]],
-            side: Some(&["hh", "hc", "cc"]),
+            body: [&["ajJppJja"], &["ajeJJeja"]],
+            behind: &[(9, -2, &[".p.p.", "pepep", ".p.p."]), (-1, 4, &["H.", "H.", "H."])],
+            arm: [&["aa"], &["aa", "aa"], &["aa", "aa", "aa"]],
             nose: Nose::Dot(0xd58d91),
-            arm: DARK_ARMS,
             lying: &[(15, None, true, FEET)],
+            eyes: agents::Eyes::Iris(0x58d6ca),
             ..PLAIN
         },
-        Animal::Agent(_) => return None,
+        Animal::Agent(agent) => agents::look(agent),
     })
 }
 
@@ -1390,6 +1372,9 @@ fn head(g: &mut Grid, look: &Look, (x, y): (i32, i32), pose: &Pose, line: bool) 
         }
     }
     let behind = pose.face.abs() > 8;
+    // Rows near the top trail along when the head leans.
+    let extra = |(dx, dy, part): agents::Extra, face: i32| ((x + dx + face + if dy < 2 { pose.lean } else { 0 }, y + dy), part, false);
+    g.parts(&look.behind.iter().map(|e| extra(*e, 0)).collect::<Vec<_>>(), false);
     for (j, row) in look.face.into_iter().enumerate() {
         let row = if pose.face == 0 { row } else { [TOP, FULL][(j % 7 > 0) as usize] };
         all.push(((x + if j < 2 { pose.lean } else { 0 }, y + j as i32), row, false));
@@ -1422,14 +1407,24 @@ fn head(g: &mut Grid, look: &Look, (x, y): (i32, i32), pose: &Pose, line: bool) 
 
     let beak = matches!(look.nose, Nose::Beak | Nose::Bill);
     let shine = if beak { 0xa3abd0 } else { WHITE };
-    for (x, left) in [(x + 2, true), (x + 8, false)] {
-        eye(g, (x, y + 3), pose, shine, look.lid.unwrap_or(DARK), left);
+    if !agents::eyes(g, (x, y), look.eyes, pose) {
+        for (x, left) in [(x + 2, true), (x + 8, false)] {
+            eye(g, (x, y + 3), pose, shine, look.lid.unwrap_or(DARK), left);
+            let iris = match look.eyes {
+                agents::Eyes::Iris(ink) => Some(ink),
+                agents::Eyes::Odd(one, other) => Some(if left { one } else { other }),
+                _ => None,
+            };
+            if let Some(iris) = iris.filter(|_| matches!(pose.eye, Eye::Open | Eye::Shiny)) {
+                g.dots(&[(x + pose.look, y + 5), (x + pose.look + 1, y + 5)], iris);
+            }
+        }
     }
     let row = y + 6;
     if pose.blush {
         g.dots(&[(x, row), (x + 1, row), (x + 2, row), (x + 9, row), (x + 10, row), (x + 11, row)], BLUSH);
         g.dots(&[(x + 1, row + 1), (x + 10, row + 1)], BLUSH);
-    } else {
+    } else if look.cheeks {
         g.dots(&[(x, row), (x + 1, row), (x + 10, row), (x + 11, row)], CHEEK);
     }
     // The two dots in the middle of a row, and those beside them.
@@ -1437,6 +1432,7 @@ fn head(g: &mut Grid, look: &Look, (x, y): (i32, i32), pose: &Pose, line: bool) 
     let sides = |y| [(x + 4, y), (x + 7, y)];
     let wide = matches!(pose.mouth, Mouth::Open | Mouth::Yawn);
     match look.nose {
+        Nose::Hidden => {}
         Nose::Snout => match pose.mouth {
             Mouth::Open | Mouth::Yawn => g.dots(&middle(row + 1), MOUTH),
             Mouth::Smile => g.dots(&middle(row + 1), 0xe07a92),
@@ -1477,6 +1473,8 @@ fn head(g: &mut Grid, look: &Look, (x, y): (i32, i32), pose: &Pose, line: bool) 
         }
     }
     g.only = -AROUND..=WIDE as i32;
+    let front: Vec<_> = look.front.iter().map(|e| extra((e.0, e.1, e.2), pose.face)).collect();
+    g.parts(&front, false);
     wear(g, (ahead, y), pose.on);
 }
 
@@ -1652,7 +1650,8 @@ mod tests {
         for look in Animal::ALL.into_iter().filter_map(look) {
             let known = |part: Part| part.iter().flat_map(|r| r.chars()).all(|c| c == '.' || look.inks.iter().any(|i| i.0 == c));
             let wide = |part: Part, wide: usize| part.len() == 1 && part[0].len() == wide && known(part);
-            assert!(look.face.into_iter().all(|row| wide(row, 12)));
+            assert!(look.face.into_iter().all(|row| wide(row, 12)), "{:?}", look.face);
+            assert!(look.behind.iter().chain(look.front).all(|e| known(e.2)), "{:?}", look.face);
             assert!(look.body.into_iter().all(|row| wide(row, 8)));
             assert!(look.back.into_iter().all(|row| wide(row, 9)));
             assert!(look.lying.iter().all(|l| known(l.3)) && look.comfort.is_none_or(known) && look.side.is_none_or(known));

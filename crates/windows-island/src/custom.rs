@@ -384,10 +384,6 @@ impl CustomStore {
         self.dir.join("images")
     }
 
-    pub fn previews_dir(&self) -> PathBuf {
-        self.dir.join("previews")
-    }
-
     pub fn image_path(&self, filename: &str) -> Option<PathBuf> {
         let clean = sanitize_image_name(filename)?;
         let path = self.images_dir().join(clean);

@@ -1,4 +1,5 @@
 /target
+/target-breeze/
 # signing material and personal data never belong in this public repo
 *.pfx
 *.pvk

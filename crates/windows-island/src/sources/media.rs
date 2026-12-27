@@ -65,6 +65,7 @@ pub struct Player {
     pub title: String,
     pub playing: bool,
     pub shown: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     pub favourite: bool,
 }
 
@@ -89,6 +90,7 @@ pub enum Command {
     /// The user chose this player.
     Show(String),
     /// Make this the favourite, or clear it when it already is.
+    #[cfg_attr(windows, allow(dead_code))]
     Favour(String),
     /// Replace the favourite player without toggling (used after external settings edits).
     SetFavourite(Option<String>, u64),

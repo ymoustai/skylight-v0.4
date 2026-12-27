@@ -1,5 +1,5 @@
---- a/crates/skylight/src/render/icons.rs
-+++ b/crates/skylight/src/render/icons.rs
+--- a/crates/windows-island/src/render/icons.rs
++++ b/crates/windows-island/src/render/icons.rs
 @@ -248,6 +248,7 @@
  pub const ISLAND: Icon = Icon { fill: "M8 9 L16 9 C20 9 20 15 16 15 L8 15 C4 15 4 9 8 9 Z", line: "", pen: (1.6, 0.0) };
  /// Two arrows going round, for what comes back every day.
@@ -8,8 +8,8 @@
  pub const CROSS: Icon = Icon { fill: "", line: "M7 7 L17 17 M17 7 L7 17", pen: (0.0, 2.6) };
  /// The arrow of a mouse, its tip at the upper left.
  pub const POINTER: Icon = Icon { fill: "M5 3 L5 19 L9.4 15.2 L12.2 21 L14.8 19.8 L12 14.2 L18 13.8 Z", line: "", pen: (1.2, 0.0) };
---- a/crates/skylight/src/sources/spotify.rs
-+++ b/crates/skylight/src/sources/spotify.rs
+--- a/crates/windows-island/src/sources/spotify.rs
++++ b/crates/windows-island/src/sources/spotify.rs
 @@ -35,6 +35,41 @@
      pub at: Instant,
      pub art: Option<Arc<Art>>,
@@ -118,8 +118,8 @@
          });
          true
      }
---- a/crates/skylight/src/sources/spotify_none.rs
-+++ b/crates/skylight/src/sources/spotify_none.rs
+--- a/crates/windows-island/src/sources/spotify_none.rs
++++ b/crates/windows-island/src/sources/spotify_none.rs
 @@ -7,6 +7,29 @@
      pub current: bool,
  }
@@ -162,8 +162,8 @@
 +pub fn set_shuffle(_enabled: bool) {}
 +
 +pub fn set_repeat(_repeat: Repeat) {}
---- a/crates/skylight/src/views/music.rs
-+++ b/crates/skylight/src/views/music.rs
+--- a/crates/windows-island/src/views/music.rs
++++ b/crates/windows-island/src/views/music.rs
 @@ -36,6 +36,8 @@
  const CONTROLS_Y: f32 = 144.0;
  /// From play to the buttons beside it.

@@ -1771,23 +1771,31 @@ impl App {
         }
         // The cover takes the place of the look, but not of one being edited.
         let worn = self.cover_art.clone().filter(|_| self.config.match_art && self.studio_draft.is_none());
+        let mut cover_light = None;
         if let Some(art) = &worn {
             let (r, g, b) = art.accent;
             let (hue, rich, _) = to_hsv([r, g, b].map(|v| (v * 255.0) as u8));
             theme.tint = from_hsv(hue, (rich * 1.5).min(0.85), 0.22);
             theme.line = from_hsv(hue, (rich * 1.3).min(0.9), 1.0);
             (theme.back, theme.kit, theme.lent) = (Back::Picture, None, false);
-            (theme.cover, theme.blur, theme.vivid) = (45, 24, 160);
+            let (soft, light) = crate::views::music::wash(&soften(&art.pixels, art.side));
+            if light {
+                theme.tint = from_hsv(hue, 0.15, 0.45);
+            }
+            (theme.cover, theme.blur, theme.vivid) = (if light { 15 } else { 45 }, 24, 160);
+            cover_light = Some(light);
             (theme.edge, theme.pen, theme.shine) = (theme.edge.max(75), theme.pen.max(2), theme.shine.max(20));
             theme.spots[0] = Spot::default();
             let size = (art.side, art.side);
-            self.picture.SetSurface(&self.ui.gpu.picture(&soften(&art.pixels, art.side), size)?)?;
+            self.picture.SetSurface(&self.ui.gpu.picture(&soft, size)?)?;
             // The user's own picture has to be opened again afterwards.
             self.loaded = None;
         }
         // Much is drawn only once, so a change of ink or icons paints it again.
         // As above, with no white island under a camera.
-        let paper = saved.paper() && self.windows.camera().is_none() && worn.is_none();
+        // A cover decides by how light it is, whatever the saved look.
+        let cover_light = self.immersive_light.or(cover_light);
+        let paper = self.windows.camera().is_none() && cover_light.unwrap_or_else(|| saved.paper());
         let inked = self.dressed && (paper, saved.ribbon, saved.angel) != (on_paper(), cute(), angel());
         set_paper(paper);
         set_cute(saved.ribbon);

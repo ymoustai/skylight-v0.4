@@ -116,6 +116,7 @@ impl Frame {
     }
 
     /// Changes the title bar after a language switch.
+    #[allow(dead_code)] // The other platforms' frames have it too.
     pub fn set_title(&self, title: &str) {
         unsafe {
             let _ = SetWindowTextW(self.window, &HSTRING::from(title));

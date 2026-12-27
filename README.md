@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="crates/skylight/assets/logo.svg" alt="" width="96">
+<img src="crates/windows-island/assets/logo.svg" alt="" width="96">
 
 # Windows Island
 
@@ -34,9 +34,9 @@ when you point at it, and gets out of the way of your windows.
 - **Your look:** sixteen themes, among them Ribbon, Angel, Christmas, a snow globe with a tree and lights, and Edgerunners, Spider-Man and
   Hunter x Hunter, each with a picture of its own. Choose a floating island or a notch, round or cut corners,
   the colour and width of the outline, and your own picture, zoomed and placed as you like.
-- **A pet:** choose one of eleven pixel animals, among them a capybara, a fox and a red panda, to live on the bar. It
-  dances to your music, cheers or sulks after a build, naps when nothing happens, and now and then plays a game
-  that only it knows: the capybara takes a bath, the otter juggles. Off until you choose one.
+- **A pet:** choose one of eleven pixel animals or one of thirty VALORANT agents, including Clove, to live on the bar.
+  Each agent has a distinct chibi design and signature idle animation. Pets dance to your music, react to builds, nap,
+  and play their own games. Off until you choose one.
 - **Out of the way:** it can hide while an app window is where it sits, and comes back when that is gone.
 
 | Edgerunners | Spider-Man | Hunter x Hunter |
@@ -171,9 +171,9 @@ security problems privately, as [SECURITY.md](SECURITY.md) describes.
 ## License
 
 [MIT](LICENSE). The fonts, Inter and Noto Sans Khmer, are under the SIL Open Font License, whose text is
-beside them in `crates/skylight/assets`.
+beside them in `crates/windows-island/assets`.
 
-The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/skylight/assets/themes` and
+The pictures of the Edgerunners, Spider-Man and Hunter x Hunter themes, in `crates/windows-island/assets/themes` and
 shown in `docs/images`, are not under the MIT License. They belong to their owners.
 
 Names and marks of other products belong to their owners. Windows Island is not made or endorsed by them.

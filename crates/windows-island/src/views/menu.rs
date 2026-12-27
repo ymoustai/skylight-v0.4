@@ -150,6 +150,7 @@ pub enum Pick {
     CustomBack(crate::theme::Back),
     CustomCorner(crate::theme::Corner),
     CustomToggle(CustomFlag),
+    #[allow(dead_code)] // Handled, but no slider offers it yet.
     CustomSlide(Slide, u32),
     /// New value, and whether it was let go.
     Slide(Slide, u32, bool),

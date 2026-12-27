@@ -128,6 +128,7 @@ pub enum Item {
     Slide { label: &'static str, unit: &'static str, range: (u32, u32), at: u32, what: Slide },
     Choice { label: &'static str, note: String, options: Vec<&'static str>, at: Option<usize>, what: Which },
     /// One of several, from a list that opens on a click.
+    #[allow(dead_code)] // Drawn and searched, but no page has one now.
     List { label: &'static str, options: Vec<&'static str>, at: Option<usize>, what: Which },
     /// Built-in themes, followed by user-created custom themes, followed by the
     /// special `Custom` tile (always last).

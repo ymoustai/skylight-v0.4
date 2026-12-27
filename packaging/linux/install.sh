@@ -59,7 +59,7 @@ sleep 1
 for f in skylight skylight-hook sky; do mv -f "$to/$f.new" "$to/$f"; done
 # The drawing, as many desktops cannot read the Windows icon.
 icon=$here/logo.svg
-[ -f "$icon" ] || icon=$here/../../crates/skylight/assets/logo.svg
+[ -f "$icon" ] || icon=$here/../../crates/windows-island/assets/logo.svg
 cp "$icon" "$to/logo.svg"
 ln -sf "$to/sky" "$HOME/.local/bin/sky"
 entry() {

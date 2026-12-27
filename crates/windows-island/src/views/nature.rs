@@ -4,6 +4,18 @@
 use super::play::{Play, Step};
 use crate::pets::{self, Air, Animal, Eye, Item, Mouth, On, Paw, Pose, Stuff, CALM, HAPPY};
 
+/// Clove conjures a butterfly and follows it round with her eyes.
+fn butterflies(p: &mut Play) {
+    const WINGS: [&[&str]; 2] = [&["a.a", ".w.", "a.a"], &[".a.", ".w.", ".a."]];
+    for i in 0..10 {
+        let (x, y) = [(16, 9), (15, 5), (12, 1), (8, 0), (4, 1), (1, 4), (0, 8), (1, 4), (8, 0), (16, 6)][i];
+        let side = if x < 8 { -1 } else { 1 };
+        let pose = Pose { look: side, lean: side, right: if i < 3 { Paw::Up } else { Paw::Down }, eye: Eye::Shiny, mouth: Mouth::Smile, ..HAPPY };
+        p.add(12, pose, vec![Air::Prop(x, y, WINGS[i % 2], 0xf28ab8)]);
+    }
+    p.add(40, HAPPY, vec![]);
+}
+
 /// What it does while it sits there awake, each in its own way.
 fn habit(animal: Animal) -> Vec<Step> {
     let mut p = Play::new(0, 0);
@@ -44,16 +56,11 @@ fn habit(animal: Animal) -> Vec<Step> {
             add(10, Pose { eye: Eye::Tight, ..CALM });
             add(26, Pose { eye: Eye::Shiny, tall: 1, ..CALM });
         }
-        // Clove tosses a puff of pocket smoke, then gives a little shoulder
-        // shimmy. The same pose is assembled from the shared animation parts.
-        Animal::Clove | Animal::Agent(_) => {
-            for i in 0i32..6 {
-                let side: i32 = [0, 1, 0, -1, 0, 1][i as usize];
-                p.add(12, Pose { look: side.signum(), lean: side, dx: side, left: if i % 2 == 0 { Paw::Up } else { Paw::Out }, right: Paw::Down, eye: Eye::Shiny, mouth: Mouth::Small, ..HAPPY }, vec![Air::Smoke(i)]);
-            }
-            p.add(18, Pose { left: Paw::Wave, right: Paw::Up, eye: Eye::Shiny, mouth: Mouth::Smile, ..HAPPY }, vec![Air::Smoke(2)]);
-            for i in 0..4 {
-                p.add(13, Pose { lean: [1, 0, -1, 0][i], dx: [1, 0, -1, 0][i], eye: Eye::Half, ..CALM }, vec![]);
+        // Each agent has a show of its own.
+        Animal::Clove => butterflies(&mut p),
+        Animal::Agent(agent) => {
+            for (time, pose, air) in agent.signature() {
+                p.add(time, pose, air);
             }
         }
         // It washes behind its ears.
@@ -669,7 +676,9 @@ pub fn brings(animal: Animal, step: i32) -> (Pose, Vec<Air>) {
         Animal::Fox => (Pose { dx: sway, lean: sway, ..glad }, Some((&pets::FLOWER, 5, 12 - odd))),
         // By air mail.
         Animal::Owl => (Pose { wings: [1, 2, 3, 2][step as usize % 4], up: odd, ..glad }, Some((&pets::LETTER, 6, 13 - odd))),
-        Animal::Cat | Animal::Clove | Animal::Agent(_) => (Pose { dx: sway, lean: sway, wag: sway, mouth: Mouth::Smile, ..glad }, Some((&pets::FISH, 3, 12))),
+        Animal::Cat => (Pose { dx: sway, lean: sway, wag: sway, mouth: Mouth::Smile, ..glad }, Some((&pets::FISH, 3, 12))),
+        // Each agent has its own hello.
+        Animal::Clove | Animal::Agent(_) => return animal.greeting(step).unwrap_or((glad, vec![])),
         Animal::Dog => {
             let up = [0, 1, 2, 1][step as usize % 4];
             (Pose { up, mouth: Mouth::None, eye: Eye::Shiny, left: Paw::Down, right: Paw::Down, ..glad }, Some((&pets::BONE, 5, 12 - up)))
